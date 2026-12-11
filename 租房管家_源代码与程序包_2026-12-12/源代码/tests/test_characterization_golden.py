@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import gc
 import os
 import sqlite3
 import sys
@@ -68,7 +69,11 @@ class CharacterizationGoldenTests(unittest.TestCase):
     """对关键业务输出做金标准快照。"""
 
     def setUp(self) -> None:
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="rent_golden_")
+        # Windows：sqlite 句柄偶发延迟释放，清理时 WinError 32；与 database 自检一致。
+        self._tmpdir = tempfile.TemporaryDirectory(
+            prefix="rent_golden_",
+            ignore_cleanup_errors=True,
+        )
         self._original_db = db.DB_PATH
         db.DB_PATH = os.path.join(self._tmpdir.name, db.DB_FILENAME)
         # #6 红线：抄表日不得晚于「今天」。夹具日历钉在 FIXED_TODAY，
@@ -82,6 +87,7 @@ class CharacterizationGoldenTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._today_patch.stop()
         db.DB_PATH = self._original_db
+        gc.collect()
         self._tmpdir.cleanup()
 
     def test_period_rent_matrix_snapshot(self) -> None:
@@ -476,7 +482,9 @@ class CharacterizationGoldenTests(unittest.TestCase):
         self.assertEqual(version_before, 2)
         db.init_db()
 
-        with sqlite3.connect(path) as check:
+        # Windows：显式 close，避免 TemporaryDirectory 清理时 WinError 32。
+        check = sqlite3.connect(path)
+        try:
             version_after = check.execute("PRAGMA user_version").fetchone()[0]
             room_cols = {
                 row[1] for row in check.execute("PRAGMA table_info(rooms)")
@@ -484,6 +492,8 @@ class CharacterizationGoldenTests(unittest.TestCase):
             bill_cols = {
                 row[1] for row in check.execute("PRAGMA table_info(bills)")
             }
+        finally:
+            check.close()
 
         rooms = []
         for room_no in ("MIG-A", "MIG-B"):
