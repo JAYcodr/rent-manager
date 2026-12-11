@@ -14,12 +14,24 @@ Linux CI 用 xvfb-run 提供虚拟显示；Windows 上若 Tk 无法初始化则�
 from __future__ import annotations
 
 import datetime as dt
+import importlib
 import os
 import sys
 import tempfile
 import traceback
 import unittest
 from unittest import mock
+
+# B5 后 messagebox 分散在 UI 子模块；测试需同时 patch，避免真实弹窗阻塞。
+_MESSAGEBOX_MODULE_NAMES = (
+    "main",
+    "rentmgr.ui.app",
+    "rentmgr.ui.billing",
+    "rentmgr.ui.dialogs.room",
+    "rentmgr.ui.dialogs.meter",
+    "rentmgr.ui.dialogs.meter_history",
+    "rentmgr.ui.dialogs.notify",
+)
 
 # ---------------------------------------------------------------------------
 # 显示可用性：无 DISPLAY 的 Linux / Tk 初始化失败时跳过（Windows CI 合理跳过）
@@ -79,12 +91,19 @@ class GuiBillingFlowTests(unittest.TestCase):
         notifier.STATE_PATH = os.path.join(self._tmpdir.name, "notify_state.json")
         notifier.ensure_files()
 
-        self._messagebox_patch = mock.patch.object(app_main, "messagebox")
-        self.messagebox = self._messagebox_patch.start()
+        self.messagebox = mock.MagicMock()
         self.messagebox.askyesno.return_value = True
         self.messagebox.showinfo.return_value = "ok"
         self.messagebox.showwarning.return_value = "ok"
         self.messagebox.showerror.return_value = "ok"
+        self._messagebox_patches = [
+            mock.patch.object(
+                importlib.import_module(name), "messagebox", self.messagebox
+            )
+            for name in _MESSAGEBOX_MODULE_NAMES
+        ]
+        for patcher in self._messagebox_patches:
+            patcher.start()
 
         # 禁用自动通知轮询，测试里手动 refresh
         self._after_patch = mock.patch.object(
@@ -104,7 +123,8 @@ class GuiBillingFlowTests(unittest.TestCase):
                     pass
         finally:
             self._after_patch.stop()
-            self._messagebox_patch.stop()
+            for patcher in reversed(getattr(self, "_messagebox_patches", [])):
+                patcher.stop()
             self.db.DB_PATH = self._original_db
             self.notifier.CONFIG_PATH = self._original_notify_config
             self.notifier.STATE_PATH = self._original_notify_state
