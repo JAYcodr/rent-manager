@@ -1,0 +1,412 @@
+"""Schema 定义与版本迁移（V1→V4）。
+
+行为与迁出前 database.py 保持一致；崩溃钩子经 database._crash_point 惰性调用，
+以便测试注入 ``database._CRASH_HOOK`` 仍然有效。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from rentmgr.db.errors import SchemaTooNewError
+
+
+def _crash_point(name: str) -> None:
+    """转发到 database 门面上的崩溃钩子（避免循环导入）。"""
+    import database as db_facade
+
+    db_facade._crash_point(name)
+
+
+_SCHEMA_VERSION = 4
+
+_ROOM_COLUMNS = (
+    "room_no",
+    "tenant_name",
+    "phone",
+    "monthly_rent",
+    "deposit",
+    "water_price",
+    "electric_price",
+    "hot_water_price",
+    "fixed_fee",
+    "start_date",
+    "end_date",
+    "next_pay_date",
+    "status",
+    "notes",
+)
+
+_ROOM_MONEY_COLUMNS = (
+    "monthly_rent",
+    "deposit",
+    "water_price",
+    "electric_price",
+    "hot_water_price",
+    "fixed_fee",
+)
+
+_ROOM_DATE_COLUMNS = ("start_date", "end_date", "next_pay_date")
+
+_METER_COLUMNS = (
+    "record_date",
+    "water_reading",
+    "electric_reading",
+    "hot_water_reading",
+    "notes",
+)
+
+_BILL_COLUMNS = (
+    "bill_month",
+    "rent_amount",
+    "water_usage",
+    "water_fee",
+    "electric_usage",
+    "electric_fee",
+    "hot_water_usage",
+    "hot_water_fee",
+    "other_fee",
+    "total_amount",
+    "due_date",
+    "status",
+    "paid_date",
+    "reading_date",
+    "prev_water_reading",
+    "prev_electric_reading",
+    "current_water_reading",
+    "current_electric_reading",
+    "prev_hot_water_reading",
+    "current_hot_water_reading",
+    "rent_start_date",
+    "rent_end_date",
+    "rent_calc_note",
+)
+
+_BILL_READING_COLUMNS = (
+    "prev_water_reading",
+    "prev_electric_reading",
+    "current_water_reading",
+    "current_electric_reading",
+    "prev_hot_water_reading",
+    "current_hot_water_reading",
+)
+
+# V2 为账单增加出账时的水电读数快照，便于随时还原微信对账文本。
+_BILL_V2_COLUMNS = (
+    ("reading_date", "TEXT NOT NULL DEFAULT ''"),
+    ("prev_water_reading", "REAL"),
+    ("prev_electric_reading", "REAL"),
+    ("current_water_reading", "REAL"),
+    ("current_electric_reading", "REAL"),
+)
+
+# V3 增加热水计费与租金结算周期字段。
+_ROOM_V3_COLUMNS = (
+    ("hot_water_price", "REAL NOT NULL DEFAULT 0"),
+)
+
+_METER_V3_COLUMNS = (
+    ("hot_water_reading", "REAL"),
+)
+
+_BILL_V3_COLUMNS = (
+    ("hot_water_usage", "REAL NOT NULL DEFAULT 0"),
+    ("hot_water_fee", "REAL NOT NULL DEFAULT 0"),
+    ("prev_hot_water_reading", "REAL"),
+    ("current_hot_water_reading", "REAL"),
+    ("rent_start_date", "TEXT NOT NULL DEFAULT ''"),
+    ("rent_end_date", "TEXT NOT NULL DEFAULT ''"),
+    ("rent_calc_note", "TEXT NOT NULL DEFAULT ''"),
+)
+
+_BILL_FEE_COLUMNS = (
+    "rent_amount",
+    "water_fee",
+    "electric_fee",
+    "hot_water_fee",
+    "other_fee",
+)
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS rooms (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_no       TEXT    NOT NULL UNIQUE,
+    tenant_name   TEXT    NOT NULL DEFAULT '',
+    phone         TEXT    NOT NULL DEFAULT '',
+    monthly_rent  REAL    NOT NULL DEFAULT 0,
+    deposit       REAL    NOT NULL DEFAULT 0,
+    water_price   REAL    NOT NULL DEFAULT 0,
+    electric_price REAL   NOT NULL DEFAULT 0,
+    hot_water_price REAL  NOT NULL DEFAULT 0,
+    fixed_fee     REAL    NOT NULL DEFAULT 0,
+    start_date    TEXT    NOT NULL DEFAULT '',
+    end_date      TEXT    NOT NULL DEFAULT '',
+    next_pay_date TEXT    NOT NULL DEFAULT '',
+    status        TEXT    NOT NULL DEFAULT '在租'
+                          CHECK (status IN ('在租', '空置')),
+    notes         TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS meter_readings (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id          INTEGER NOT NULL,
+    record_date      TEXT    NOT NULL,
+    water_reading    REAL,
+    electric_reading REAL,
+    hot_water_reading REAL,
+    notes            TEXT    NOT NULL DEFAULT '',
+    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS bills (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id        INTEGER NOT NULL,
+    bill_month     TEXT    NOT NULL,
+    rent_amount    REAL    NOT NULL DEFAULT 0,
+    water_usage    REAL    NOT NULL DEFAULT 0,
+    water_fee      REAL    NOT NULL DEFAULT 0,
+    electric_usage REAL    NOT NULL DEFAULT 0,
+    electric_fee   REAL    NOT NULL DEFAULT 0,
+    hot_water_usage REAL   NOT NULL DEFAULT 0,
+    hot_water_fee  REAL    NOT NULL DEFAULT 0,
+    other_fee      REAL    NOT NULL DEFAULT 0,
+    total_amount   REAL    NOT NULL DEFAULT 0,
+    due_date       TEXT    NOT NULL DEFAULT '',
+    status         TEXT    NOT NULL DEFAULT '未收'
+                           CHECK (status IN ('未收', '已收')),
+    paid_date      TEXT    NOT NULL DEFAULT '',
+    reading_date   TEXT    NOT NULL DEFAULT '',
+    prev_water_reading     REAL,
+    prev_electric_reading  REAL,
+    current_water_reading  REAL,
+    current_electric_reading REAL,
+    prev_hot_water_reading REAL,
+    current_hot_water_reading REAL,
+    rent_start_date TEXT   NOT NULL DEFAULT '',
+    rent_end_date   TEXT   NOT NULL DEFAULT '',
+    rent_calc_note  TEXT   NOT NULL DEFAULT '',
+    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE,
+    UNIQUE (room_id, bill_month)
+);
+
+CREATE INDEX IF NOT EXISTS idx_rooms_status_pay
+    ON rooms (status, next_pay_date);
+CREATE INDEX IF NOT EXISTS idx_rooms_status_end
+    ON rooms (status, end_date);
+CREATE INDEX IF NOT EXISTS idx_meter_room_date
+    ON meter_readings (room_id, record_date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bills_status_due
+    ON bills (status, due_date);
+"""
+
+
+def _assert_schema_version_supported(version: int) -> None:
+    """user_version 高于本程序时必须拒绝打开，禁止静默降级或改写。"""
+    if version > _SCHEMA_VERSION:
+        raise SchemaTooNewError(
+            "数据库结构版本过新，当前程序无法安全打开。\n"
+            f"数据库版本：{version}；本程序支持到：{_SCHEMA_VERSION}。\n"
+            "请改用较新版本的「租房管家」打开该库。\n"
+            "若需用本旧版程序：请关闭后手动用升级前的 .bak 替换 rent.db"
+            "（不会自动覆盖原库）。"
+        )
+
+
+def _recover_interrupted_meter_rebuild(conn: sqlite3.Connection) -> None:
+    """迁移中途崩溃后的安全回退/续跑：整理半截的 meter_readings 重建。"""
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )
+    }
+    has_main = "meter_readings" in tables
+    has_temp = "_meter_readings_v4" in tables
+    if has_main and has_temp:
+        # 上一轮在 DROP 前崩溃：丢掉半截临时表，下次重建即可。
+        conn.execute("DROP TABLE IF EXISTS _meter_readings_v4")
+    elif (not has_main) and has_temp:
+        # 上一轮在 DROP 后、RENAME 前崩溃：把临时表扶正，避免库不可用。
+        conn.execute(
+            "ALTER TABLE _meter_readings_v4 RENAME TO meter_readings"
+        )
+
+
+def _ensure_columns(
+    conn: sqlite3.Connection,
+    table: str,
+    columns: tuple[tuple[str, str], ...],
+) -> None:
+    """用 PRAGMA table_info 检查后补齐旧库缺失列，避免重复 ALTER。"""
+    existing = {
+        row["name"] for row in conn.execute(f"PRAGMA table_info({table})")
+    }
+    for column, column_type in columns:
+        if column not in existing:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {column_type}"
+            )
+            existing.add(column)
+
+
+def _meter_readings_needs_nullable_rebuild(
+    conn: sqlite3.Connection,
+) -> bool:
+    """V4：旧表三项读数如果仍为 NOT NULL 或带默认值，则需要重建。"""
+    info = {
+        row["name"]: row
+        for row in conn.execute("PRAGMA table_info(meter_readings)")
+    }
+    for column in (
+        "water_reading",
+        "electric_reading",
+        "hot_water_reading",
+    ):
+        row = info.get(column)
+        if row is None:
+            return True
+        if int(row["notnull"]) != 0 or row["dflt_value"] is not None:
+            return True
+    return False
+
+
+def _rebuild_meter_readings_nullable(conn: sqlite3.Connection) -> None:
+    """V4：重建 meter_readings，使三项读数允许 NULL，并保留数据/索引。"""
+    index_sqls = [
+        row["sql"]
+        for row in conn.execute(
+            """
+            SELECT sql FROM sqlite_master
+            WHERE type = 'index'
+              AND tbl_name = 'meter_readings'
+              AND sql IS NOT NULL
+            """
+        )
+    ]
+
+    conn.execute("DROP TABLE IF EXISTS _meter_readings_v4")
+    conn.execute(
+        """
+        CREATE TABLE _meter_readings_v4 (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_id           INTEGER NOT NULL,
+            record_date       TEXT    NOT NULL,
+            water_reading     REAL,
+            electric_reading  REAL,
+            hot_water_reading REAL,
+            notes             TEXT    NOT NULL DEFAULT '',
+            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO _meter_readings_v4 (
+            id, room_id, record_date, water_reading,
+            electric_reading, hot_water_reading, notes
+        )
+        SELECT id, room_id, record_date, water_reading,
+               electric_reading, hot_water_reading, notes
+        FROM meter_readings
+        """
+    )
+    # 崩溃演练点：复制完成、尚未替换主表。强杀后重启应能安全续跑或靠 .bak 恢复。
+    _crash_point("before_meter_rebuild_swap")
+    conn.execute("DROP TABLE meter_readings")
+    _crash_point("after_meter_rebuild_drop")
+    conn.execute(
+        "ALTER TABLE _meter_readings_v4 RENAME TO meter_readings"
+    )
+    for sql in index_sqls:
+        if sql:
+            conn.execute(sql)
+
+
+def _unique_backup_path(db_path: str, from_version: int) -> str:
+    """生成不冲突的备份路径（含微秒；若仍冲突则追加序号）。"""
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    base = (
+        f"{db_path}.pre-v{_SCHEMA_VERSION}-from-v{from_version}-{stamp}.bak"
+    )
+    if not os.path.exists(base):
+        return base
+    index = 1
+    while True:
+        candidate = f"{base}.{index}"
+        if not os.path.exists(candidate):
+            return candidate
+        index += 1
+
+
+def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
+    """升级前用 sqlite3 在线 backup API 完整备份（含 WAL 可见内容）。
+
+    失败时返回 None（不阻断升级）。不再使用 shutil.copy2，避免漏 -wal/-shm
+    以及同秒覆写。
+    """
+    if from_version <= 0 or not os.path.isfile(db_path):
+        return None
+    backup_path = _unique_backup_path(db_path, from_version)
+    source: sqlite3.Connection | None = None
+    destination: sqlite3.Connection | None = None
+    try:
+        source = sqlite3.connect(db_path)
+        destination = sqlite3.connect(backup_path)
+        source.backup(destination)
+    except (OSError, sqlite3.Error):
+        if destination is not None:
+            try:
+                destination.close()
+            except sqlite3.Error:
+                pass
+            destination = None
+        if os.path.isfile(backup_path):
+            try:
+                os.remove(backup_path)
+            except OSError:
+                pass
+        return None
+    finally:
+        if destination is not None:
+            try:
+                destination.close()
+            except sqlite3.Error:
+                pass
+        if source is not None:
+            try:
+                source.close()
+            except sqlite3.Error:
+                pass
+    return backup_path
+
+
+def _create_schema(conn: sqlite3.Connection) -> None:
+    """按需创建/升级数据库结构；用 PRAGMA user_version 记录结构版本。"""
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    _assert_schema_version_supported(version)
+    if version == _SCHEMA_VERSION:
+        return
+    if version > _SCHEMA_VERSION:
+        # 防御：_assert 已抛错；此处不再改写。
+        return
+
+    _recover_interrupted_meter_rebuild(conn)
+    _crash_point("before_schema_upgrade")
+
+    conn.executescript(_SCHEMA_SQL)
+
+    # 兼容 V1：补充 V2 的账单出账读数快照字段。
+    _ensure_columns(conn, "bills", _BILL_V2_COLUMNS)
+    # 兼容 V2：补充 V3 的热水计费与租金结算字段。
+    _ensure_columns(conn, "rooms", _ROOM_V3_COLUMNS)
+    _ensure_columns(conn, "meter_readings", _METER_V3_COLUMNS)
+    _ensure_columns(conn, "bills", _BILL_V3_COLUMNS)
+
+    # 兼容 V3：三项抄表读数改为可 NULL，重建表并保留历史与索引。
+    if _meter_readings_needs_nullable_rebuild(conn):
+        _rebuild_meter_readings_nullable(conn)
+
+    conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+    conn.commit()
+

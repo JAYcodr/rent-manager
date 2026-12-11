@@ -35,10 +35,12 @@ jobs:
 
       - name: Build folder distribution
         # 与 build_exe.bat 一致：--noconfirm --clean --onedir --windowed
+        # --collect-submodules rentmgr：阶段 B 模块化后确保包进 _internal
         run: >
           python -m PyInstaller
           --noconfirm --clean --onedir --windowed
           --name "租房管家_文件夹版"
+          --collect-submodules rentmgr
           main.py
 
       - name: Rename exe like build_exe.bat

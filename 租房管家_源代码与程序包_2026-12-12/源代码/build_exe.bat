@@ -26,7 +26,8 @@ echo [2/3] 正在打包，请稍候...
 echo     提示：打包前请关闭正在运行的 租房管家.exe
 echo     注意：重新打包会重建 dist\租房管家_文件夹版，
 echo           请先备份其中的 rent.db 和 exports\。
-python -m PyInstaller --noconfirm --clean --onedir --windowed --name "租房管家_文件夹版" main.py
+REM collect-submodules：确保阶段 B 迁入的 rentmgr 包被打进 _internal
+python -m PyInstaller --noconfirm --clean --onedir --windowed --name "租房管家_文件夹版" --collect-submodules rentmgr main.py
 if errorlevel 1 goto :failed
 
 if exist "dist\租房管家_文件夹版\租房管家_文件夹版.exe" (
