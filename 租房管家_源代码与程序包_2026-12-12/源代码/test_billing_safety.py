@@ -174,7 +174,7 @@ class BillingSafetyTests(unittest.TestCase):
             bill_month="2026-12",
             rent_amount=1000,
             due_date="2026-12-15",
-            reading_date="2027-01-14",
+            reading_date="2026-12-12",
             current_water_reading=12,
             current_electric_reading=100,
             rent_start_date="2026-12-15",
@@ -183,7 +183,10 @@ class BillingSafetyTests(unittest.TestCase):
         )
         self.assertIsNotNone(reading_id)
         self.assertGreater(bill_id, 0)
-        self.assertEqual((db.get_meter_reading(reading_id) or {})["record_date"], "2027-01-14")
+        self.assertEqual(
+            (db.get_meter_reading(reading_id) or {})["record_date"],
+            "2026-12-12",
+        )
 
         # 同月重复出账应整笔失败，且不能残留第二笔抄表。
         before = len(db.list_meter_readings(room_id))
@@ -193,7 +196,7 @@ class BillingSafetyTests(unittest.TestCase):
                 bill_month="2026-12",
                 rent_amount=1000,
                 due_date="2026-12-15",
-                reading_date="2027-01-14",
+                reading_date="2026-12-12",
                 current_water_reading=20,
                 rent_start_date="2026-12-15",
                 rent_end_date="2027-01-14",
@@ -201,19 +204,99 @@ class BillingSafetyTests(unittest.TestCase):
             )
         self.assertEqual(len(db.list_meter_readings(room_id)), before)
 
-    def test_schema_upgrade_creates_backup(self) -> None:
+    def test_future_meter_date_poisons_latest_and_overcharges(self) -> None:
+        """红线复现：未来抄表日会盖过真实更新底数，导致下期水电多收。
+
+        场景：提前出账把抄表日写成结算结束日 2027-01-14（读数 110）；
+        之后真实补记 2026-12-20 的 125。按日期倒序“最新”仍是 110，
+        下期从 130 计费时用量变成 20，而正确用量应为 5。
+        """
+        room_id = db.add_room(
+            "Z-FUT",
+            monthly_rent=1000,
+            water_price=5,
+            electric_price=1,
+        )
+        db.add_meter_reading(
+            room_id,
+            "2027-01-14",
+            water_reading=110,
+            notes="错误的未来抄表日",
+        )
+        db.add_meter_reading(
+            room_id,
+            "2026-12-20",
+            water_reading=125,
+            notes="真实抄表",
+        )
+        latest = db.get_latest_utility_readings(room_id)
+        self.assertEqual(latest["water"]["reading"], 110.0)
+        self.assertEqual(latest["water"]["record_date"], "2027-01-14")
+
+        current = 130.0
+        poisoned_prev = float(latest["water"]["reading"])
+        correct_prev = 125.0
+        poisoned_usage = round(current - poisoned_prev, 2)
+        correct_usage = round(current - correct_prev, 2)
+        self.assertAlmostEqual(poisoned_usage, 20.0, places=2)
+        self.assertAlmostEqual(correct_usage, 5.0, places=2)
+        self.assertGreater(poisoned_usage, correct_usage)
+
+    def test_same_day_readings_use_later_id_as_latest(self) -> None:
+        """正确方案：抄表日用当天；同日多期靠更大 id 作为最新底数。"""
+        room_id = db.add_room("Z-SAME", monthly_rent=1000)
+        first = db.add_meter_reading(
+            room_id,
+            "2026-12-12",
+            water_reading=110,
+            notes="抄表出账（结算至 2027-01-14）",
+        )
+        second = db.add_meter_reading(
+            room_id,
+            "2026-12-12",
+            water_reading=125,
+            notes="抄表出账（结算至 2027-02-14）",
+        )
+        self.assertGreater(second, first)
+        latest = db.get_latest_utility_readings(room_id)
+        self.assertEqual(latest["water"]["reading"], 125.0)
+        self.assertEqual(latest["water"]["record_date"], "2026-12-12")
+        current = 130.0
+        usage = round(current - float(latest["water"]["reading"]), 2)
+        self.assertAlmostEqual(usage, 5.0, places=2)
+
+    def test_schema_upgrade_creates_unique_sqlite_backup(self) -> None:
         path = db.DB_PATH
         conn = __import__("sqlite3").connect(path)
         try:
+            conn.execute(
+                "INSERT INTO rooms (room_no, monthly_rent) VALUES ('BAK', 1)"
+            )
             conn.execute("PRAGMA user_version = 2")
             conn.commit()
         finally:
             conn.close()
+        first = db._backup_db_before_upgrade(path, 2)
+        second = db._backup_db_before_upgrade(path, 2)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first, second)
+        self.assertTrue(os.path.isfile(first or ""))
+        self.assertTrue(os.path.isfile(second or ""))
+        # backup API 备份应能读到业务表
+        check = __import__("sqlite3").connect(first or "")
+        try:
+            row = check.execute(
+                "SELECT room_no FROM rooms WHERE room_no = 'BAK'"
+            ).fetchone()
+            self.assertIsNotNone(row)
+        finally:
+            check.close()
         db.init_db()
         backups = [
             name
             for name in os.listdir(self._tmpdir.name)
-            if name.endswith(".bak") and "pre-v4-from-v2" in name
+            if "pre-v4-from-v2" in name and ".bak" in name
         ]
         self.assertTrue(backups, "升级前应生成 .bak 备份文件")
 

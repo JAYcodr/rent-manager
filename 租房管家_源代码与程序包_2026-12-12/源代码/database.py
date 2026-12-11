@@ -23,7 +23,6 @@ import datetime as dt
 import math
 import os
 import re
-import shutil
 import sqlite3
 import sys
 from contextlib import contextmanager
@@ -342,30 +341,62 @@ def _rebuild_meter_readings_nullable(conn: sqlite3.Connection) -> None:
             conn.execute(sql)
 
 
-def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
-    """升级前复制一份数据库文件，失败时返回 None（不阻断升级）。"""
-    if from_version <= 0 or not os.path.isfile(db_path):
-        return None
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_path = (
+def _unique_backup_path(db_path: str, from_version: int) -> str:
+    """生成不冲突的备份路径（含微秒；若仍冲突则追加序号）。"""
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    base = (
         f"{db_path}.pre-v{_SCHEMA_VERSION}-from-v{from_version}-{stamp}.bak"
     )
-    try:
-        shutil.copy2(db_path, backup_path)
-    except OSError:
+    if not os.path.exists(base):
+        return base
+    index = 1
+    while True:
+        candidate = f"{base}.{index}"
+        if not os.path.exists(candidate):
+            return candidate
+        index += 1
+
+
+def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
+    """升级前用 sqlite3 在线 backup API 完整备份（含 WAL 可见内容）。
+
+    失败时返回 None（不阻断升级）。不再使用 shutil.copy2，避免漏 -wal/-shm
+    以及同秒覆写。
+    """
+    if from_version <= 0 or not os.path.isfile(db_path):
         return None
-    return backup_path
-
-
-def _peek_user_version(db_path: str) -> int:
-    if not os.path.isfile(db_path):
-        return 0
-    conn = sqlite3.connect(db_path)
+    backup_path = _unique_backup_path(db_path, from_version)
+    source: sqlite3.Connection | None = None
+    destination: sqlite3.Connection | None = None
     try:
-        row = conn.execute("PRAGMA user_version").fetchone()
-        return int(row[0]) if row is not None else 0
+        source = sqlite3.connect(db_path)
+        destination = sqlite3.connect(backup_path)
+        source.backup(destination)
+    except (OSError, sqlite3.Error):
+        if destination is not None:
+            try:
+                destination.close()
+            except sqlite3.Error:
+                pass
+            destination = None
+        if os.path.isfile(backup_path):
+            try:
+                os.remove(backup_path)
+            except OSError:
+                pass
+        return None
     finally:
-        conn.close()
+        if destination is not None:
+            try:
+                destination.close()
+            except sqlite3.Error:
+                pass
+        if source is not None:
+            try:
+                source.close()
+            except sqlite3.Error:
+                pass
+    return backup_path
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
@@ -404,15 +435,16 @@ def get_connection(
             conn.execute(...)
     """
     path = _resolve_db_path(db_path)
-    existing_version = _peek_user_version(path)
-    if 0 < existing_version < _SCHEMA_VERSION:
-        # 红线：结构升级前先落盘备份，便于旧数据回退。
-        _backup_db_before_upgrade(path, existing_version)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if 0 < version < _SCHEMA_VERSION:
+            # 红线：结构升级前先完整备份。backup API 另开源连接读取，
+            # 不依赖 shutil，也不在每次普通访问时额外 peek 建连。
+            _backup_db_before_upgrade(path, int(version))
         _create_schema(conn)
         yield conn
         conn.commit()

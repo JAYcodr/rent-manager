@@ -2984,11 +2984,13 @@ class BillingPage(ttk.Frame):
         self._sync_calc_buttons()
         self._set_status("正在保存抄表记录与账单...", "info")
 
-        # 临时占位：抄表日策略在下一笔红线 commit 中回退为当天。
-        record_date = (
-            str(data.get("rent_end_date") or "").strip()
-            or str(data.get("due_date") or "").strip()
-            or dt.date.today().isoformat()
+        # 抄表日必须是实际出账日，不能用未来的结算结束日：
+        # 否则 get_latest_utility_readings 按日期倒序会把未来底数当成最新，导致后续水电算错。
+        # 同日多期靠 id 倒序区分；备注里带上结算结束日便于人工辨认。
+        record_date = dt.date.today().isoformat()
+        rent_end = str(data.get("rent_end_date") or "").strip()
+        meter_notes = (
+            f"抄表出账（结算至 {rent_end}）" if rent_end else "抄表出账"
         )
         reading_id: int | None = None
         bill_id: int | None = None
@@ -3018,6 +3020,7 @@ class BillingPage(ttk.Frame):
                 rent_end_date=data["rent_end_date"],
                 rent_calc_note=data["rent_calc_note"],
                 save_meter_reading=has_any_current,
+                meter_notes=meter_notes,
             )
         except Exception as exc:
             self._saving = False
