@@ -91,3 +91,23 @@ jobs:
           else
             python test_data_safety.py
           fi
+
+      - name: Run flow redline tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_flow_redlines.py
+          else
+            python test_flow_redlines.py
+          fi
+
+      - name: Run GUI billing flow tests
+        shell: bash
+        run: |
+          # Linux：xvfb 驱动真实 Tk 窗口。
+          # Windows：无交互桌面时用例内部 skip（退出码仍为 0），并在输出中说明原因。
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_gui_billing_flow.py
+          else
+            python test_gui_billing_flow.py
+          fi
