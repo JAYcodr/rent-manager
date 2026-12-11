@@ -111,3 +111,13 @@ jobs:
           else
             python test_gui_billing_flow.py
           fi
+
+      # 阶段 A：金标准特征化快照（只新增 tests/，不改业务源码）。
+      - name: Run characterization golden snapshots
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python tests/test_characterization_golden.py
+          else
+            python tests/test_characterization_golden.py
+          fi

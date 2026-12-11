@@ -1,0 +1,58 @@
+{
+  "due_soon_bills": [
+    {
+      "bill_month": "2026-12",
+      "days_left": 3,
+      "days_overdue": null,
+      "due_date": "2026-12-15",
+      "room_no": "G-202",
+      "tenant_name": "即将到期客",
+      "total_amount": "1200.00"
+    }
+  ],
+  "expiring_contracts": [
+    {
+      "days_left": 8,
+      "end_date": "2026-12-20",
+      "monthly_rent": "1200.00",
+      "next_pay_date": "2027-01-15",
+      "room_no": "G-202",
+      "tenant_name": "即将到期客"
+    }
+  ],
+  "notifier": {
+    "body": "租房管家每日提醒\n日期：2026-12-12\n\n【未收账单（逾期/即将到期）】\n1. 房号 G-201 · 租客 逾期客 · 应交日期 2026-11-10 · 金额 ¥830.00 · 已逾期 32 天\n2. 房号 G-202 · 租客 即将到期客 · 应交日期 2026-12-15 · 金额 ¥1,200.00 · 还剩 3 天\n\n【待交租/已逾期交租】\n1. 房号 G-201 · 租客 逾期客 · 交租日 2026-11-01 · 月租 ¥800.00 · 已逾期 41 天\n2. 房号 G-203 · 租客 待交租客 · 交租日 2026-12-14 · 月租 ¥900.00 · 还剩 2 天\n\n【合同即将到期/已过期】\n1. 房号 G-202 · 租客 即将到期客 · 到期日 2026-12-20 · 月租 ¥1,200.00 · 还剩 8 天\n\n共 5 项待办，请及时处理。\n\n本邮件由租房管家自动生成，请勿直接回复。",
+    "subject": "【租房管家】2026-12-12 待办提醒（5 项）",
+    "total_count": 5
+  },
+  "overdue_bills": [
+    {
+      "bill_month": "2026-11",
+      "days_left": null,
+      "days_overdue": 32,
+      "due_date": "2026-11-10",
+      "room_no": "G-201",
+      "tenant_name": "逾期客",
+      "total_amount": "830.00"
+    }
+  ],
+  "today": "2026-12-12",
+  "upcoming_pay_rooms": [
+    {
+      "days_left": -41,
+      "end_date": "2027-06-01",
+      "monthly_rent": "800.00",
+      "next_pay_date": "2026-11-01",
+      "room_no": "G-201",
+      "tenant_name": "逾期客"
+    },
+    {
+      "days_left": 2,
+      "end_date": "2028-01-01",
+      "monthly_rent": "900.00",
+      "next_pay_date": "2026-12-14",
+      "room_no": "G-203",
+      "tenant_name": "待交租客"
+    }
+  ]
+}

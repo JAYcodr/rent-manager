@@ -1,0 +1,54 @@
+{
+  "bills": [
+    {
+      "bill_month": "2026-01",
+      "electric_fee": "40.00",
+      "hot_water_fee": "0.00",
+      "other_fee": "50.00",
+      "rent_amount": "1500.00",
+      "rent_end_date": "",
+      "rent_start_date": "",
+      "room_no": "MIG-A",
+      "status": "未收",
+      "total_amount": "1615.00",
+      "water_fee": "25.00"
+    },
+    {
+      "bill_month": "2026-02",
+      "electric_fee": "88.80",
+      "hot_water_fee": "0.00",
+      "other_fee": "0.00",
+      "rent_amount": "2000.50",
+      "rent_end_date": "",
+      "rent_start_date": "",
+      "room_no": "MIG-B",
+      "status": "已收",
+      "total_amount": "2101.65",
+      "water_fee": "12.35"
+    }
+  ],
+  "has_hot_water_price_column": true,
+  "has_rent_period_columns": true,
+  "rooms": [
+    {
+      "electric_price": "1.00",
+      "fixed_fee": "50.00",
+      "hot_water_price": "0.00",
+      "monthly_rent": "1500.00",
+      "room_no": "MIG-A",
+      "tenant_name": "旧客A",
+      "water_price": "5.00"
+    },
+    {
+      "electric_price": "1.25",
+      "fixed_fee": "0.00",
+      "hot_water_price": "0.00",
+      "monthly_rent": "2000.50",
+      "room_no": "MIG-B",
+      "tenant_name": "旧客B",
+      "water_price": "3.55"
+    }
+  ],
+  "version_after": 4,
+  "version_before": 2
+}
