@@ -24,6 +24,7 @@ import traceback
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 # 允许从「源代码」根目录或 tests/ 子目录直接运行。
 _SOURCE_ROOT = Path(__file__).resolve().parents[1]
@@ -70,9 +71,16 @@ class CharacterizationGoldenTests(unittest.TestCase):
         self._tmpdir = tempfile.TemporaryDirectory(prefix="rent_golden_")
         self._original_db = db.DB_PATH
         db.DB_PATH = os.path.join(self._tmpdir.name, db.DB_FILENAME)
+        # #6 红线：抄表日不得晚于「今天」。夹具日历钉在 FIXED_TODAY，
+        # 必须同步钉死 _today_iso，否则随机器日期漂移（非业务输出变化）。
+        self._today_patch = mock.patch.object(
+            db, "_today_iso", return_value=FIXED_TODAY.isoformat()
+        )
+        self._today_patch.start()
         db.init_db()
 
     def tearDown(self) -> None:
+        self._today_patch.stop()
         db.DB_PATH = self._original_db
         self._tmpdir.cleanup()
 
