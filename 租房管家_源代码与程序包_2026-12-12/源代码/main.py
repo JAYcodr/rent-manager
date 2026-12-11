@@ -1673,6 +1673,10 @@ class BillingPage(ttk.Frame):
         self._preview_shown = False
         self._saving = False
         self._last_payee_name = ""
+        # 仅在账单月份真正变化时重算应交日/周期，避免 FocusOut 覆盖手改。
+        self._last_synced_bill_month: str | None = None
+        # 选房源时锁定交租日号，避免跨月对齐把 31 日冲成 28 后再丢失。
+        self._locked_pay_day: int | None = None
 
         today = dt.date.today()
         self.room_choice_var = tk.StringVar()
@@ -2223,6 +2227,8 @@ class BillingPage(ttk.Frame):
             self.room_choice_var.set("")
             self.current_room = None
             self.last_reading = None
+            self._last_synced_bill_month = None
+            self._locked_pay_day = None
             self._clear_info()
             self._clear_form()
             self._set_form_enabled(False)
@@ -2269,7 +2275,10 @@ class BillingPage(ttk.Frame):
             self.electric_var.set("")
             self.hot_water_var.set("")
             self.extra_fee_var.set("0")
-            self._sync_due_and_rent_period(room)
+            # 换房源时重置同步标记，并锁定本房源交租日号。
+            self._last_synced_bill_month = None
+            self._locked_pay_day = self._resolve_pay_day(room, lock=True)
+            self._sync_due_and_rent_period(room, force=True)
         self._reset_preview()
 
         # 没有历史底数也允许直接出账；只有没有房源时才禁用。
@@ -2284,22 +2293,27 @@ class BillingPage(ttk.Frame):
         else:
             self._set_status("填写本次读数后点击“预览计算”。", "info")
 
-    def _pay_day_from_room(self, room: dict | None) -> int:
-        """取房源交租日号；无下次交租日时回退到当前应交日或 1 号。"""
+    def _resolve_pay_day(
+        self, room: dict | None = None, *, lock: bool = False
+    ) -> int:
+        """解析交租日号；lock=True 时写入 `_locked_pay_day`。"""
+        pay_day = 1
         if room is not None:
             next_pay_text = str(room.get("next_pay_date") or "").strip()
             if ISO_DATE_PATTERN.fullmatch(next_pay_text):
                 try:
-                    return dt.date.fromisoformat(next_pay_text).day
+                    pay_day = dt.date.fromisoformat(next_pay_text).day
                 except (ValueError, OverflowError):
-                    pass
-        due_raw = self.due_date_var.get().strip()
-        if ISO_DATE_PATTERN.fullmatch(due_raw):
-            try:
-                return dt.date.fromisoformat(due_raw).day
-            except (ValueError, OverflowError):
-                pass
-        return 1
+                    pay_day = 1
+        if lock:
+            self._locked_pay_day = pay_day
+        return pay_day
+
+    def _pay_day_from_room(self, room: dict | None) -> int:
+        """优先使用选房源时锁定的交租日号，避免跨月对齐丢失原日号。"""
+        if self._locked_pay_day is not None:
+            return self._locked_pay_day
+        return self._resolve_pay_day(room, lock=False)
 
     def _current_bill_month_or_none(self) -> str | None:
         raw = self.bill_month_var.get().strip()
@@ -2311,11 +2325,22 @@ class BillingPage(ttk.Frame):
             return None
 
     def _sync_due_and_rent_period(
-        self, room: dict | None = None
+        self,
+        room: dict | None = None,
+        *,
+        force: bool = False,
     ) -> bool:
-        """按当前账单月份重算应交日与默认租金周期；月份非法时不改写。"""
+        """按当前账单月份重算应交日与默认租金周期。
+
+        默认仅在月份相对上次同步发生变化时改写，避免 FocusOut 覆盖用户手改。
+        """
         bill_month = self._current_bill_month_or_none()
         if bill_month is None:
+            return False
+        if (
+            not force
+            and self._last_synced_bill_month == bill_month
+        ):
             return False
         room = room if room is not None else self.current_room
         pay_day = self._pay_day_from_room(room)
@@ -2329,6 +2354,7 @@ class BillingPage(ttk.Frame):
         self.due_date_var.set(due)
         self.rent_start_var.set(start)
         self.rent_end_var.set(end)
+        self._last_synced_bill_month = bill_month
         return True
 
     def _default_rent_period(self, room: dict) -> tuple[str, str]:
@@ -2495,8 +2521,9 @@ class BillingPage(ttk.Frame):
         self, _event: tk.Event | None = None
     ) -> None:
         """账单月份变更时同步应交日与租金周期，并清空旧预览。"""
+        preview_was_shown = self._preview_shown
         synced = self._sync_due_and_rent_period()
-        if self._preview_shown:
+        if preview_was_shown and synced:
             self._reset_preview()
         if synced:
             self._set_status(
@@ -2504,7 +2531,9 @@ class BillingPage(ttk.Frame):
                 "请核对后重新预览。",
                 "info",
             )
-        elif self._preview_shown:
+        elif preview_was_shown:
+            # 月份文本未形成新的有效同步（例如仍在输入中），但仍应提示重预览。
+            self._reset_preview()
             self._set_status(
                 "参数已修改，请重新点击“预览计算”。", "info"
             )
@@ -2955,7 +2984,7 @@ class BillingPage(ttk.Frame):
         self._sync_calc_buttons()
         self._set_status("正在保存抄表记录与账单...", "info")
 
-        # 用结算结束日作为抄表日期，避免同一天连出多期时出现重复同日记录。
+        # 临时占位：抄表日策略在下一笔红线 commit 中回退为当天。
         record_date = (
             str(data.get("rent_end_date") or "").strip()
             or str(data.get("due_date") or "").strip()
