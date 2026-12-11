@@ -188,3 +188,21 @@
 --------------
   所有数据只保存在本机 rent.db 中，软件运行时不联网、不使用第三方库。
   账单删除后不可恢复，重要数据请先备份。
+
+十、开发 / 测试 / 发版流程
+--------------------------
+【本地自检】（本目录，Python 3.10+，无第三方依赖）
+  python database.py
+  python test_billing_safety.py
+  python test_upgrade_restore_drill.py
+
+【GitHub Actions】
+  - push / PR：ubuntu-latest + windows-latest，Python 3.10 与最新稳定版，
+    跑上述自检；Linux 需要界面能力时用 xvfb。
+  - tag（v*）或手动 workflow_dispatch：windows-latest 按 build_exe.bat
+    同等方式打「租房管家_文件夹版」，检查产物存在与体积后上传 artifact。
+  Actions 产物仅作构建冒烟，不能代替真机验收。
+
+【发版前 Windows 真机验收清单】
+  选房 → 改月份 → 预览 → 生成 → 标记已收 → 看首页提醒 → 备份恢复
+  （改月份后确认应交日/周期变化；恢复时先关程序再用备份替换 rent.db。）

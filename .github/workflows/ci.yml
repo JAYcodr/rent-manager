@@ -1,0 +1,73 @@
+# 每次 PR / push：双系统 × Python 3.10 + 最新稳定版，跑数据库自检与红线测试。
+# 不改业务代码；工作目录为交付包内「源代码」。
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.x"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Linux tkinter + xvfb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb libtk8.6
+
+      - name: Show Python
+        shell: bash
+        run: |
+          python --version
+          python -c "import sys; print(sys.executable)"
+
+      - name: Run database self-check
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python database.py
+          else
+            python database.py
+          fi
+
+      - name: Run billing safety tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_billing_safety.py
+          else
+            python test_billing_safety.py
+          fi
+
+      - name: Run upgrade/restore drill
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_upgrade_restore_drill.py
+          else
+            python test_upgrade_restore_drill.py
+          fi
