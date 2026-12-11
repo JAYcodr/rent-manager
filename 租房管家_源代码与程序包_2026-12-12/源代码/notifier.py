@@ -314,11 +314,12 @@ def build_warning_message(
     data: Mapping[str, Any] = warnings or {}
     today = str(data.get("today") or dt.date.today().isoformat())
     overdue = list(data.get("overdue_bills") or [])
+    due_soon = list(data.get("due_soon_bills") or [])
     upcoming = list(data.get("upcoming_pay_rooms") or [])
     expiring = list(data.get("expiring_contracts") or [])
 
     sections: list[tuple[str, list[str]]] = [
-        ("【已逾期未收账单】", []),
+        ("【未收账单（逾期/即将到期）】", []),
         ("【待交租/已逾期交租】", []),
         ("【合同即将到期/已过期】", []),
     ]
@@ -329,6 +330,14 @@ def build_warning_message(
             f"{_date_text(row.get('due_date'))} · 金额 "
             f"{_money_text(row.get('total_amount'))} · "
             f"{_overdue_days_text(row.get('days_overdue'))}"
+        )
+    for offset, row in enumerate(due_soon, start=1):
+        index = len(overdue) + offset
+        sections[0][1].append(
+            f"{index}. {_room_text(row)} · 应交日期 "
+            f"{_date_text(row.get('due_date'))} · 金额 "
+            f"{_money_text(row.get('total_amount'))} · "
+            f"{_upcoming_days_text(row.get('days_left'))}"
         )
 
     for index, row in enumerate(upcoming, start=1):
@@ -347,7 +356,9 @@ def build_warning_message(
             f"{_contract_days_text(row.get('days_left'))}"
         )
 
-    total_count = len(overdue) + len(upcoming) + len(expiring)
+    total_count = (
+        len(overdue) + len(due_soon) + len(upcoming) + len(expiring)
+    )
     if total_count:
         subject = f"【租房管家】{today} 待办提醒（{total_count} 项）"
     else:

@@ -9,6 +9,7 @@ __pycache__/
 
 # 运行时数据与导出
 *.db
+*.bak
 *.sqlite
 *.sqlite3
 exports/
