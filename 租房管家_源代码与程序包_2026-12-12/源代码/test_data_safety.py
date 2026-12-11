@@ -240,7 +240,10 @@ def _run_crash_child(
 
 class DataSafetyTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="rent_data_safety_")
+        self._tmpdir = tempfile.TemporaryDirectory(
+            prefix="rent_data_safety_",
+            ignore_cleanup_errors=True,
+        )
         self._original_db = db.DB_PATH
         self._original_hook = db._CRASH_HOOK
         db.DB_PATH = os.path.join(self._tmpdir.name, db.DB_FILENAME)

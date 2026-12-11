@@ -2578,7 +2578,10 @@ def _run_self_test() -> int:
     overdue_due = (today - dt.timedelta(days=5)).isoformat()
 
     try:
-        with tempfile.TemporaryDirectory(prefix="rent_db_selftest_") as tmp_dir:
+        with tempfile.TemporaryDirectory(
+            prefix="rent_db_selftest_",
+            ignore_cleanup_errors=True,
+        ) as tmp_dir:
             DB_PATH = os.path.join(tmp_dir, DB_FILENAME)
             init_db()
             check("自动创建数据库文件", os.path.exists(DB_PATH))
@@ -3120,24 +3123,31 @@ def _run_self_test() -> int:
 
             future_path = os.path.join(tmp_dir, "future.db")
             future_conn = sqlite3.connect(future_path)
-            future_conn.executescript(_SCHEMA_SQL)
-            future_conn.execute(
-                f"PRAGMA user_version = {_SCHEMA_VERSION + 1}"
-            )
-            future_conn.commit()
-            future_conn.close()
+            try:
+                future_conn.executescript(_SCHEMA_SQL)
+                future_conn.execute(
+                    f"PRAGMA user_version = {_SCHEMA_VERSION + 1}"
+                )
+                future_conn.commit()
+            finally:
+                future_conn.close()
             too_new_blocked = False
             try:
                 init_db(future_path)
             except SchemaTooNewError:
                 too_new_blocked = True
             check("拒绝打开过新 user_version 数据库", too_new_blocked)
-            future_version = sqlite3.connect(future_path).execute(
-                "PRAGMA user_version"
-            ).fetchone()[0]
+            # Windows：必须显式关闭连接，否则 TemporaryDirectory 清理会 WinError 32。
+            verify_future = sqlite3.connect(future_path)
+            try:
+                future_version = int(
+                    verify_future.execute("PRAGMA user_version").fetchone()[0]
+                )
+            finally:
+                verify_future.close()
             check(
                 "过新库未被改写版本号",
-                int(future_version) == _SCHEMA_VERSION + 1,
+                future_version == _SCHEMA_VERSION + 1,
             )
 
             lock = acquire_instance_lock(DB_PATH)
