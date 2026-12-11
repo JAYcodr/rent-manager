@@ -167,6 +167,56 @@ class BillingSafetyTests(unittest.TestCase):
         self.assertEqual(latest["electric"]["reading"], 10.0)
         self.assertGreater(reading_id, 0)
 
+    def test_create_bill_with_reading_is_atomic(self) -> None:
+        room_id = db.add_room("Z-5", monthly_rent=1000, next_pay_date="2026-12-15")
+        reading_id, bill_id = db.create_bill_with_optional_reading(
+            room_id=room_id,
+            bill_month="2026-12",
+            rent_amount=1000,
+            due_date="2026-12-15",
+            reading_date="2027-01-14",
+            current_water_reading=12,
+            current_electric_reading=100,
+            rent_start_date="2026-12-15",
+            rent_end_date="2027-01-14",
+            save_meter_reading=True,
+        )
+        self.assertIsNotNone(reading_id)
+        self.assertGreater(bill_id, 0)
+        self.assertEqual((db.get_meter_reading(reading_id) or {})["record_date"], "2027-01-14")
+
+        # 同月重复出账应整笔失败，且不能残留第二笔抄表。
+        before = len(db.list_meter_readings(room_id))
+        with self.assertRaises(ValueError):
+            db.create_bill_with_optional_reading(
+                room_id=room_id,
+                bill_month="2026-12",
+                rent_amount=1000,
+                due_date="2026-12-15",
+                reading_date="2027-01-14",
+                current_water_reading=20,
+                rent_start_date="2026-12-15",
+                rent_end_date="2027-01-14",
+                save_meter_reading=True,
+            )
+        self.assertEqual(len(db.list_meter_readings(room_id)), before)
+
+    def test_schema_upgrade_creates_backup(self) -> None:
+        path = db.DB_PATH
+        conn = __import__("sqlite3").connect(path)
+        try:
+            conn.execute("PRAGMA user_version = 2")
+            conn.commit()
+        finally:
+            conn.close()
+        db.init_db()
+        backups = [
+            name
+            for name in os.listdir(self._tmpdir.name)
+            if name.endswith(".bak") and "pre-v4-from-v2" in name
+        ]
+        self.assertTrue(backups, "升级前应生成 .bak 备份文件")
+
     def test_v2_migration_preserves_money(self) -> None:
         """升级不得改动旧账单金额（红线：迁移后可恢复）。"""
         path = db.DB_PATH

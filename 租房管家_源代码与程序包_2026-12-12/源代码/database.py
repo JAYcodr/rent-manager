@@ -23,6 +23,7 @@ import datetime as dt
 import math
 import os
 import re
+import shutil
 import sqlite3
 import sys
 from contextlib import contextmanager
@@ -341,6 +342,32 @@ def _rebuild_meter_readings_nullable(conn: sqlite3.Connection) -> None:
             conn.execute(sql)
 
 
+def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
+    """升级前复制一份数据库文件，失败时返回 None（不阻断升级）。"""
+    if from_version <= 0 or not os.path.isfile(db_path):
+        return None
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = (
+        f"{db_path}.pre-v{_SCHEMA_VERSION}-from-v{from_version}-{stamp}.bak"
+    )
+    try:
+        shutil.copy2(db_path, backup_path)
+    except OSError:
+        return None
+    return backup_path
+
+
+def _peek_user_version(db_path: str) -> int:
+    if not os.path.isfile(db_path):
+        return 0
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
+    finally:
+        conn.close()
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
     """按需创建/升级数据库结构；用 PRAGMA user_version 记录结构版本。"""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -377,6 +404,10 @@ def get_connection(
             conn.execute(...)
     """
     path = _resolve_db_path(db_path)
+    existing_version = _peek_user_version(path)
+    if 0 < existing_version < _SCHEMA_VERSION:
+        # 红线：结构升级前先落盘备份，便于旧数据回退。
+        _backup_db_before_upgrade(path, existing_version)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -687,6 +718,35 @@ def delete_room(room_id: int) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _insert_meter_reading(
+    conn: sqlite3.Connection,
+    room_id: int,
+    record_date: str,
+    water_reading: float | None,
+    electric_reading: float | None,
+    hot_water_reading: float | None,
+    notes: str,
+) -> int:
+    _require_room(conn, room_id)
+    cursor = conn.execute(
+        """
+        INSERT INTO meter_readings
+            (room_id, record_date, water_reading, electric_reading,
+             hot_water_reading, notes)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            room_id,
+            record_date,
+            water_reading,
+            electric_reading,
+            hot_water_reading,
+            notes,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
 def add_meter_reading(
     room_id: int,
     record_date: str,
@@ -694,11 +754,14 @@ def add_meter_reading(
     electric_reading: float | None = None,
     notes: str = "",
     hot_water_reading: float | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> int:
     """新增一条抄表记录，返回新记录 id。
 
     冷水、电、热水三项读数可独立填写；未填项保存为 NULL。
     三项全部为 None 时视为空记录，拒绝写入。
+    传入 ``conn`` 时复用外部事务（用于与账单同事务写入）。
     """
     room_id = _norm_id(room_id, "room_id")
     record_date = _norm_date(record_date, "record_date", required=True)
@@ -716,25 +779,26 @@ def add_meter_reading(
     ):
         raise ValueError("冷水、电、热水表读数至少需要填写一项")
     notes = _clean_text(notes)
-    with get_connection() as conn:
-        _require_room(conn, room_id)
-        cursor = conn.execute(
-            """
-            INSERT INTO meter_readings
-                (room_id, record_date, water_reading, electric_reading,
-                 hot_water_reading, notes)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                room_id,
-                record_date,
-                water_reading,
-                electric_reading,
-                hot_water_reading,
-                notes,
-            ),
+    if conn is not None:
+        return _insert_meter_reading(
+            conn,
+            room_id,
+            record_date,
+            water_reading,
+            electric_reading,
+            hot_water_reading,
+            notes,
         )
-        return int(cursor.lastrowid)
+    with get_connection() as owned:
+        return _insert_meter_reading(
+            owned,
+            room_id,
+            record_date,
+            water_reading,
+            electric_reading,
+            hot_water_reading,
+            notes,
+        )
 
 
 def get_meter_reading(reading_id: int) -> dict | None:
@@ -957,6 +1021,8 @@ def add_bill(
     rent_start_date: str = "",
     rent_end_date: str = "",
     rent_calc_note: str = "",
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> int:
     """新增账单，返回新记录 id。
 
@@ -966,6 +1032,7 @@ def add_bill(
       状态为“未收”却填了实收日期会报错。
     * reading_date 与水/电/热水读数参数用于保存出账时的抄表快照。
     * rent_start_date / rent_end_date / rent_calc_note 保存租金结算周期与说明。
+    * 传入 ``conn`` 时复用外部事务（用于与抄表同事务写入）。
     """
     room_id = _norm_id(room_id, "room_id")
     bill_month = _norm_month(bill_month)
@@ -1026,49 +1093,68 @@ def add_bill(
         room_id,
         *(values[column] for column in _BILL_COLUMNS),
     )
-    with get_connection() as conn:
-        _require_room(conn, room_id)
-        duplicated = conn.execute(
+
+    def _do_insert(active_conn: sqlite3.Connection) -> int:
+        _require_room(active_conn, room_id)
+        duplicated = active_conn.execute(
             "SELECT 1 FROM bills WHERE room_id = ? AND bill_month = ?",
             (room_id, bill_month),
         ).fetchone()
         if duplicated is not None:
             raise ValueError(f"房间已存在 {bill_month} 的账单")
         if values["rent_start_date"] and values["rent_end_date"]:
-            overlap = _fetch_one(
-                conn,
-                """
-                SELECT b.id, b.bill_month, b.rent_start_date, b.rent_end_date,
-                       r.room_no
-                FROM bills AS b
-                JOIN rooms AS r ON r.id = b.room_id
-                WHERE b.room_id = ?
-                  AND b.rent_start_date <> ''
-                  AND b.rent_end_date <> ''
-                  AND b.rent_start_date <= ?
-                  AND b.rent_end_date >= ?
-                ORDER BY b.rent_start_date ASC, b.id ASC
-                LIMIT 1
-                """,
-                (
-                    room_id,
-                    values["rent_end_date"],
-                    values["rent_start_date"],
-                ),
+            _raise_if_rent_overlap(
+                active_conn,
+                room_id=room_id,
+                rent_start=values["rent_start_date"],
+                rent_end=values["rent_end_date"],
             )
-            if overlap is not None:
-                raise ValueError(
-                    f"房号 {overlap['room_no']} 的租金结算周期 "
-                    f"{values['rent_start_date']} 至 {values['rent_end_date']} "
-                    f"与已有 {overlap['bill_month']} 账单"
-                    f"（{overlap['rent_start_date']} 至 "
-                    f"{overlap['rent_end_date']}）重叠"
-                )
-        cursor = conn.execute(
+        cursor = active_conn.execute(
             f"INSERT INTO bills ({columns}) VALUES ({placeholders})",
             params,
         )
         return int(cursor.lastrowid)
+
+    if conn is not None:
+        return _do_insert(conn)
+    with get_connection() as owned:
+        return _do_insert(owned)
+
+
+def _raise_if_rent_overlap(
+    conn: sqlite3.Connection,
+    *,
+    room_id: int,
+    rent_start: str,
+    rent_end: str,
+    exclude_bill_id: int | None = None,
+) -> None:
+    sql = """
+        SELECT b.id, b.bill_month, b.rent_start_date, b.rent_end_date,
+               r.room_no
+        FROM bills AS b
+        JOIN rooms AS r ON r.id = b.room_id
+        WHERE b.room_id = ?
+          AND b.rent_start_date <> ''
+          AND b.rent_end_date <> ''
+          AND b.rent_start_date <= ?
+          AND b.rent_end_date >= ?
+    """
+    params: list[Any] = [room_id, rent_end, rent_start]
+    if exclude_bill_id is not None:
+        sql += " AND b.id <> ?"
+        params.append(exclude_bill_id)
+    sql += " ORDER BY b.rent_start_date ASC, b.id ASC LIMIT 1"
+    overlap = _fetch_one(conn, sql, tuple(params))
+    if overlap is None:
+        return
+    raise ValueError(
+        f"房号 {overlap['room_no']} 的租金结算周期 "
+        f"{rent_start} 至 {rent_end} "
+        f"与已有 {overlap['bill_month']} 账单"
+        f"（{overlap['rent_start_date']} 至 "
+        f"{overlap['rent_end_date']}）重叠"
+    )
 
 
 def get_bill(bill_id: int) -> dict | None:
@@ -1163,12 +1249,106 @@ def update_bill(bill_id: int, **fields: Any) -> bool:
             elif changes["status"] == BILL_STATUS_UNPAID and "paid_date" not in changes:
                 changes["paid_date"] = ""
 
+        merged = {**current, **changes}
+        rent_start = str(merged.get("rent_start_date") or "")
+        rent_end = str(merged.get("rent_end_date") or "")
+        if rent_start and rent_end:
+            if rent_end < rent_start:
+                raise ValueError(
+                    "租金结算结束日不能早于开始日："
+                    f"{rent_end} < {rent_start}"
+                )
+            if (
+                "rent_start_date" in changes
+                or "rent_end_date" in changes
+            ):
+                _raise_if_rent_overlap(
+                    conn,
+                    room_id=int(current["room_id"]),
+                    rent_start=rent_start,
+                    rent_end=rent_end,
+                    exclude_bill_id=bill_id,
+                )
+
         assignments = ", ".join(f"{column} = ?" for column in changes)
         cursor = conn.execute(
             f"UPDATE bills SET {assignments} WHERE id = ?",
             (*changes.values(), bill_id),
         )
         return cursor.rowcount > 0
+
+
+def create_bill_with_optional_reading(
+    *,
+    room_id: int,
+    bill_month: str,
+    rent_amount: float = 0.0,
+    water_usage: float = 0.0,
+    water_fee: float = 0.0,
+    electric_usage: float = 0.0,
+    electric_fee: float = 0.0,
+    other_fee: float = 0.0,
+    total_amount: float | None = None,
+    due_date: str = "",
+    reading_date: str = "",
+    prev_water_reading: float | None = None,
+    prev_electric_reading: float | None = None,
+    current_water_reading: float | None = None,
+    current_electric_reading: float | None = None,
+    hot_water_usage: float = 0.0,
+    hot_water_fee: float = 0.0,
+    prev_hot_water_reading: float | None = None,
+    current_hot_water_reading: float | None = None,
+    rent_start_date: str = "",
+    rent_end_date: str = "",
+    rent_calc_note: str = "",
+    save_meter_reading: bool = False,
+    meter_notes: str = "抄表出账",
+) -> tuple[int | None, int]:
+    """同一事务写入可选抄表记录与账单，返回 (reading_id, bill_id)。
+
+    红线：中途失败时抄表与账单一并回滚，避免只留下半截出账数据。
+    """
+    with get_connection() as conn:
+        reading_id: int | None = None
+        if save_meter_reading:
+            record_date = reading_date or rent_end_date or due_date
+            reading_id = add_meter_reading(
+                room_id,
+                record_date,
+                current_water_reading,
+                current_electric_reading,
+                meter_notes,
+                hot_water_reading=current_hot_water_reading,
+                conn=conn,
+            )
+        bill_id = add_bill(
+            room_id,
+            bill_month,
+            rent_amount=rent_amount,
+            water_usage=water_usage,
+            water_fee=water_fee,
+            electric_usage=electric_usage,
+            electric_fee=electric_fee,
+            other_fee=other_fee,
+            total_amount=total_amount,
+            due_date=due_date,
+            status=BILL_STATUS_UNPAID,
+            reading_date=reading_date if reading_id is not None else "",
+            prev_water_reading=prev_water_reading,
+            prev_electric_reading=prev_electric_reading,
+            current_water_reading=current_water_reading,
+            current_electric_reading=current_electric_reading,
+            hot_water_usage=hot_water_usage,
+            hot_water_fee=hot_water_fee,
+            prev_hot_water_reading=prev_hot_water_reading,
+            current_hot_water_reading=current_hot_water_reading,
+            rent_start_date=rent_start_date,
+            rent_end_date=rent_end_date,
+            rent_calc_note=rent_calc_note,
+            conn=conn,
+        )
+        return reading_id, bill_id
 
 
 def delete_bill(bill_id: int) -> bool:
@@ -2533,6 +2713,7 @@ __all__ = [
     "get_bill_by_month",
     "list_bills",
     "update_bill",
+    "create_bill_with_optional_reading",
     "delete_bill",
     "mark_bill_paid",
     "mark_bill_unpaid",

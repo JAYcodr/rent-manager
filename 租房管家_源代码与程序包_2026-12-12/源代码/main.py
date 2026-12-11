@@ -2965,48 +2965,31 @@ class BillingPage(ttk.Frame):
         bill_id: int | None = None
         has_any_current = bool(data["has_any_current"])
         try:
-            if has_any_current:
-                reading_id = db.add_meter_reading(
-                    room_id,
-                    record_date,
-                    data["current_water"],
-                    data["current_electric"],
-                    "抄表出账",
-                    hot_water_reading=data["current_hot"],
-                )
-            try:
-                bill_id = db.add_bill(
-                    room_id,
-                    bill_month,
-                    rent_amount=data["rent_amount"],
-                    water_usage=data["water_usage"],
-                    water_fee=data["water_fee"],
-                    electric_usage=data["electric_usage"],
-                    electric_fee=data["electric_fee"],
-                    hot_water_usage=data["hot_water_usage"],
-                    hot_water_fee=data["hot_water_fee"],
-                    other_fee=data["other_fee"],
-                    total_amount=data["total"],
-                    due_date=data["due_date"],
-                    status=db.BILL_STATUS_UNPAID,
-                    reading_date=record_date if reading_id is not None else "",
-                    prev_water_reading=data["previous_water"],
-                    prev_electric_reading=data["previous_electric"],
-                    current_water_reading=data["current_water"],
-                    current_electric_reading=data["current_electric"],
-                    prev_hot_water_reading=data["previous_hot"],
-                    current_hot_water_reading=data["current_hot"],
-                    rent_start_date=data["rent_start_date"],
-                    rent_end_date=data["rent_end_date"],
-                    rent_calc_note=data["rent_calc_note"],
-                )
-            except Exception:
-                if reading_id is not None:
-                    try:
-                        db.delete_meter_reading(reading_id)
-                    except Exception:
-                        pass
-                raise
+            reading_id, bill_id = db.create_bill_with_optional_reading(
+                room_id=room_id,
+                bill_month=bill_month,
+                rent_amount=data["rent_amount"],
+                water_usage=data["water_usage"],
+                water_fee=data["water_fee"],
+                electric_usage=data["electric_usage"],
+                electric_fee=data["electric_fee"],
+                hot_water_usage=data["hot_water_usage"],
+                hot_water_fee=data["hot_water_fee"],
+                other_fee=data["other_fee"],
+                total_amount=data["total"],
+                due_date=data["due_date"],
+                reading_date=record_date if has_any_current else "",
+                prev_water_reading=data["previous_water"],
+                prev_electric_reading=data["previous_electric"],
+                current_water_reading=data["current_water"],
+                current_electric_reading=data["current_electric"],
+                prev_hot_water_reading=data["previous_hot"],
+                current_hot_water_reading=data["current_hot"],
+                rent_start_date=data["rent_start_date"],
+                rent_end_date=data["rent_end_date"],
+                rent_calc_note=data["rent_calc_note"],
+                save_meter_reading=has_any_current,
+            )
         except Exception as exc:
             self._saving = False
             self._sync_calc_buttons()
