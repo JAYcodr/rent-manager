@@ -1126,6 +1126,90 @@ def delete_room(room_id: int) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_METER_READING_LABELS = (
+    ("water_reading", "冷水表"),
+    ("electric_reading", "电表"),
+    ("hot_water_reading", "热水表"),
+)
+
+
+def _raise_if_meter_regression(
+    conn: sqlite3.Connection,
+    *,
+    room_id: int,
+    record_date: str,
+    water_reading: float | None,
+    electric_reading: float | None,
+    hot_water_reading: float | None,
+    exclude_id: int | None = None,
+) -> None:
+    """拒绝会破坏「读数单调不减」的写入，避免污染最新底数导致下期多收水电。
+
+    对每一项非空读数：不得小于时间轴上更早的上一条，也不得大于更晚的下一条。
+    ``exclude_id`` 用于更新时排除自身。新增时按「同日排在已有记录之后」比较。
+    """
+    values = {
+        "water_reading": water_reading,
+        "electric_reading": electric_reading,
+        "hot_water_reading": hot_water_reading,
+    }
+    # 新增尚无 id：同日已有记录全部视为更早（新 id 更大）。
+    self_id = exclude_id if exclude_id is not None else 2**63 - 1
+    for column, label in _METER_READING_LABELS:
+        value = values[column]
+        if value is None:
+            continue
+        previous = _fetch_one(
+            conn,
+            f"""
+            SELECT {column} AS reading, record_date, id
+            FROM meter_readings
+            WHERE room_id = ?
+              AND {column} IS NOT NULL
+              AND id <> ?
+              AND (
+                    record_date < ?
+                 OR (record_date = ? AND id < ?)
+              )
+            ORDER BY record_date DESC, id DESC
+            LIMIT 1
+            """,
+            (room_id, self_id if exclude_id is not None else -1, record_date, record_date, self_id),
+        )
+        if previous is not None and float(previous["reading"]) - float(value) > 1e-9:
+            raise ValueError(
+                f"{label}读数 {value:g} 不能小于上期底数 "
+                f"{float(previous['reading']):g}"
+                f"（{previous['record_date']}）。"
+                "若确需换表，请先保留正确底数并在备注说明，"
+                "不要把最新读数改低。"
+            )
+        following = _fetch_one(
+            conn,
+            f"""
+            SELECT {column} AS reading, record_date, id
+            FROM meter_readings
+            WHERE room_id = ?
+              AND {column} IS NOT NULL
+              AND id <> ?
+              AND (
+                    record_date > ?
+                 OR (record_date = ? AND id > ?)
+              )
+            ORDER BY record_date ASC, id ASC
+            LIMIT 1
+            """,
+            (room_id, self_id if exclude_id is not None else -1, record_date, record_date, self_id),
+        )
+        if following is not None and float(value) - float(following["reading"]) > 1e-9:
+            raise ValueError(
+                f"{label}读数 {value:g} 不能大于后续底数 "
+                f"{float(following['reading']):g}"
+                f"（{following['record_date']}），"
+                "否则会破坏抄表时间轴。"
+            )
+
+
 def _insert_meter_reading(
     conn: sqlite3.Connection,
     room_id: int,
@@ -1136,6 +1220,15 @@ def _insert_meter_reading(
     notes: str,
 ) -> int:
     _require_room(conn, room_id)
+    _raise_if_meter_regression(
+        conn,
+        room_id=room_id,
+        record_date=record_date,
+        water_reading=water_reading,
+        electric_reading=electric_reading,
+        hot_water_reading=hot_water_reading,
+        exclude_id=None,
+    )
     cursor = conn.execute(
         """
         INSERT INTO meter_readings
@@ -1169,10 +1262,16 @@ def add_meter_reading(
 
     冷水、电、热水三项读数可独立填写；未填项保存为 NULL。
     三项全部为 None 时视为空记录，拒绝写入。
+    读数不得小于该表时间轴上更早的底数（防止回退污染导致下期多收）。
     传入 ``conn`` 时复用外部事务（用于与账单同事务写入）。
     """
     room_id = _norm_id(room_id, "room_id")
     record_date = _norm_date(record_date, "record_date", required=True)
+    today = _today_iso()
+    if record_date > today:
+        raise ValueError(
+            f"抄表日期不能是未来日期：{record_date}（今天 {today}）"
+        )
     water_reading = _norm_optional_money(water_reading, "water_reading")
     electric_reading = _norm_optional_money(
         electric_reading, "electric_reading"
@@ -1314,7 +1413,11 @@ def get_previous_meter_reading(room_id: int, before_date: str) -> dict | None:
 
 def update_meter_reading(reading_id: int, **fields: Any) -> bool:
     """更新抄表记录，支持 record_date、water_reading、electric_reading、
-    hot_water_reading、notes。"""
+    hot_water_reading、notes。
+
+    读数变更须保持时间轴单调；把最新底数改低会触发 ValueError，
+    避免下期出账按污染底数多收水电。
+    """
     reading_id = _norm_id(reading_id, "reading_id")
     changes: dict[str, Any] = {}
     for field, value in fields.items():
@@ -1332,8 +1435,53 @@ def update_meter_reading(reading_id: int, **fields: Any) -> bool:
             changes[field] = _clean_text(value)
     if not changes:
         raise ValueError("没有需要更新的抄表字段")
-    assignments = ", ".join(f"{column} = ?" for column in changes)
     with get_connection() as conn:
+        current = _fetch_one(
+            conn,
+            "SELECT * FROM meter_readings WHERE id = ?",
+            (reading_id,),
+        )
+        if current is None:
+            return False
+        merged = {**current, **changes}
+        if (
+            merged.get("water_reading") is None
+            and merged.get("electric_reading") is None
+            and merged.get("hot_water_reading") is None
+        ):
+            raise ValueError("冷水、电、热水表读数至少需要填写一项")
+        today = _today_iso()
+        merged_date = str(merged["record_date"])
+        if merged_date > today:
+            raise ValueError(
+                f"抄表日期不能是未来日期：{merged_date}（今天 {today}）"
+            )
+        # 禁止把本条已写入的读数改低（120→110 仍 ≥ 更早的 100，邻接校验拦不住，
+        # 但会污染最新底数，导致下期按差额多收水电）。
+        for column, label in _METER_READING_LABELS:
+            if column not in changes:
+                continue
+            new_value = changes[column]
+            old_value = current.get(column)
+            if (
+                new_value is not None
+                and old_value is not None
+                and float(old_value) - float(new_value) > 1e-9
+            ):
+                raise ValueError(
+                    f"{label}读数不能从 {float(old_value):g} 改低为 "
+                    f"{float(new_value):g}，否则会污染最新底数、下期多收费用。"
+                )
+        _raise_if_meter_regression(
+            conn,
+            room_id=int(current["room_id"]),
+            record_date=str(merged["record_date"]),
+            water_reading=merged.get("water_reading"),
+            electric_reading=merged.get("electric_reading"),
+            hot_water_reading=merged.get("hot_water_reading"),
+            exclude_id=reading_id,
+        )
+        assignments = ", ".join(f"{column} = ?" for column in changes)
         cursor = conn.execute(
             f"UPDATE meter_readings SET {assignments} WHERE id = ?",
             (*changes.values(), reading_id),
@@ -1722,8 +1870,17 @@ def create_bill_with_optional_reading(
     """
     with get_connection() as conn:
         reading_id: int | None = None
+        resolved_reading_date = ""
         if save_meter_reading:
-            record_date = reading_date or rent_end_date or due_date
+            # 红线：抄表日必须是实际出账日，禁止回退到未来结算结束日，
+            # 否则 get_latest_utility_readings 会把未来假底数当成最新。
+            today = _today_iso()
+            record_date = str(reading_date or "").strip() or today
+            record_date = _norm_date(record_date, "reading_date", required=True)
+            if record_date > today:
+                raise ValueError(
+                    f"抄表日期不能是未来日期：{record_date}（今天 {today}）"
+                )
             reading_id = add_meter_reading(
                 room_id,
                 record_date,
@@ -1733,6 +1890,7 @@ def create_bill_with_optional_reading(
                 hot_water_reading=current_hot_water_reading,
                 conn=conn,
             )
+            resolved_reading_date = record_date
             # 崩溃演练：抄表已写入事务、账单尚未写入；强杀后应整单回滚。
             _crash_point("after_meter_before_bill")
         bill_id = add_bill(
@@ -1747,7 +1905,7 @@ def create_bill_with_optional_reading(
             total_amount=total_amount,
             due_date=due_date,
             status=BILL_STATUS_UNPAID,
-            reading_date=reading_date if reading_id is not None else "",
+            reading_date=resolved_reading_date,
             prev_water_reading=prev_water_reading,
             prev_electric_reading=prev_electric_reading,
             current_water_reading=current_water_reading,
@@ -2358,7 +2516,7 @@ def _run_self_test() -> int:
                 1,
                 "2026-02-01",
                 water_reading=None,
-                electric_reading=321,
+                electric_reading=1321,
                 hot_water_reading=None,
                 notes="V4 迁移后独立电表",
             )
@@ -2368,7 +2526,7 @@ def _run_self_test() -> int:
                 migrated_extra_reading > 1
                 and migrated_utilities["water"]["reading"] == 100.0
                 and migrated_utilities["hot_water"]["reading"] == 12.5
-                and migrated_utilities["electric"]["reading"] == 321.0,
+                and migrated_utilities["electric"]["reading"] == 1321.0,
             )
     finally:
         DB_PATH = migration_original_path

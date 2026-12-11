@@ -208,6 +208,23 @@ def add_one_month(value: dt.date) -> dt.date:
         raise ValueError("日期超出可处理范围，无法顺延一个月。") from None
 
 
+def should_offer_next_pay_advance(
+    bill_due_date: str | None, room_next_pay_date: str | None
+) -> bool:
+    """标记已收后是否应询问顺延下次交租日。
+
+    仅当本账单应交日就是当前下次交租日（或房源尚未设置下次交租日）时返回 True。
+    补收更早旧账时返回 False，避免从已超前的 next_pay_date 再 +1 月而漏掉一期。
+    """
+    due = str(bill_due_date or "").strip()
+    existing_next = str(room_next_pay_date or "").strip()
+    if not existing_next:
+        return True
+    if not due:
+        return False
+    return due == existing_next
+
+
 def default_rent_end_date(start: dt.date) -> dt.date:
     """返回从 start 起满 1 个对日结算月的最后一天。
 
@@ -3480,12 +3497,19 @@ class BillingPage(ttk.Frame):
         self._set_status(f"账单已标记为已收（实收日期 {today}）。", "success")
         self.app.refresh_home()
 
+        due_text = (bill.get("due_date") or "").strip()
         existing_next = (room.get("next_pay_date") or "").strip()
-        base_text = (
-            existing_next
-            or (bill.get("due_date") or "").strip()
-            or today
-        )
+        # 红线：补收旧账不得从当前已超前的 next_pay_date 再顺延，否则漏周期。
+        if not should_offer_next_pay_advance(due_text, existing_next):
+            self._set_status(
+                f"账单已标记为已收（实收日期 {today}）。"
+                f"下次交租日仍为 {existing_next}"
+                f"（本账单应交日 {due_text or '未填'} 不是当前交租锚点，未顺延）。",
+                "success",
+            )
+            return
+
+        base_text = due_text or existing_next or today
         try:
             base_date = dt.date.fromisoformat(base_text)
         except (ValueError, OverflowError):
