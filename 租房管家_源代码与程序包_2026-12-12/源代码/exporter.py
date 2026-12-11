@@ -342,24 +342,17 @@ def _tenant_label(room: Mapping[str, Any]) -> str:
 
 
 def _money(value: Any) -> str:
-    try:
-        amount = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return "—"
-    if not math.isfinite(amount):
-        return "—"
-    return f"¥{amount:,.2f}"
+    """打印/导出金额与界面一致：Decimal + ROUND_HALF_UP 到分。"""
+    return db.format_money(value)
 
 
 def _amount_for_title(value: Any) -> str:
     try:
-        amount = float(value)
-    except (TypeError, ValueError, OverflowError):
+        amount = db.quantize_money(value)
+    except (ValueError, TypeError, OverflowError):
         return "0"
-    if not math.isfinite(amount):
-        return "0"
-    if abs(amount - round(amount)) < 0.005:
-        return str(int(round(amount)))
+    if amount == amount.to_integral_value():
+        return str(int(amount))
     return f"{amount:.2f}"
 
 
@@ -589,10 +582,8 @@ def _room_events(room: Mapping[str, Any]) -> list[dict[str, Any]]:
     if next_pay_text:
         next_pay = _parse_date(next_pay_text, "下次交租日")
         try:
-            rent_amount = float(rent_value)
+            rent_amount = db.money_float(rent_value, "monthly_rent")
         except (TypeError, ValueError, OverflowError):
-            rent_amount = 0.0
-        if not math.isfinite(rent_amount):
             rent_amount = 0.0
         amount_part = (
             f"应交{_amount_for_title(rent_amount)}元"
@@ -705,10 +696,8 @@ def _csv_number(value: Any) -> str:
     if value is None or str(value).strip() == "":
         return ""
     try:
-        number = float(value)
+        number = db.quantize_money(value)
     except (TypeError, ValueError, OverflowError):
-        return ""
-    if not math.isfinite(number):
         return ""
     return f"{number:.2f}"
 
