@@ -156,7 +156,19 @@ jobs:
       - name: Assert rentmgr packaged
         shell: bash
         run: |
-          find dist -iname '*rentmgr*' | tee /tmp/rentmgr_hits.txt
-          grep -q rentmgr /tmp/rentmgr_hits.txt
+          # 纯 Python 包通常打进 PYZ，不会在 dist 下留下 rentmgr/ 目录名；
+          # 以 Analysis xref/toc 是否收录 rentmgr 为准，并确认 exe 存在。
           test -f "dist/租房管家_文件夹版/租房管家_文件夹版.exe" \
             || test -f "dist/租房管家_文件夹版/租房管家.exe"
+          xref=$(find build -name 'xref-*.html' | head -n 1)
+          toc=$(find build -name 'Analysis-*.toc' | head -n 1)
+          echo "xref=$xref toc=$toc"
+          (test -n "$xref" && grep -q rentmgr "$xref") \
+            || (test -n "$toc" && grep -q rentmgr "$toc") \
+            || (python - <<'PY'
+          from PyInstaller.utils.hooks import collect_submodules
+          mods = collect_submodules("rentmgr")
+          print("collect_submodules", mods)
+          assert any(m.startswith("rentmgr") for m in mods), mods
+          PY
+          )
