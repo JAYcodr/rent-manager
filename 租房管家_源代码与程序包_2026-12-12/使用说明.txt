@@ -47,6 +47,14 @@
 「金额计算与舍入规则」。数据库仍用 REAL 存金额，升级不改写旧金额；
 回退请用升级前自动生成的 .bak 替换 rent.db。
 
+备份恢复（只手动替换，程序不会自动覆盖）：
+  1. 关闭程序。
+  2. 可选：把当前 rent.db 另存为 rent.db.broken-日期时间。
+  3. 将手动备份或 rent.db.pre-v*-*.bak 复制为程序目录下的 rent.db。
+  4. 重新打开程序核对金额。
+  若提示库损坏或版本过新：按窗口说明选用合适 .bak，仍按上面步骤手动恢复。
+  不要同时开两个程序改同一份 rent.db；启动有单实例提示。
+
 四、打包说明
 ------------
 最终发布只提供文件夹版，不再提供单文件 exe。
@@ -61,10 +69,11 @@
   python database.py
   python test_billing_safety.py
   python test_upgrade_restore_drill.py
+  python test_data_safety.py
 
 【持续集成】仓库已配置 GitHub Actions：
   - 每次 push / PR：ubuntu-latest 与 windows-latest，
-    Python 3.10 与最新稳定版，跑上述三项测试；
+    Python 3.10 与最新稳定版，跑上述四项测试；
     Linux 上对可能依赖界面的步骤使用 xvfb。
   - 发版标签（v*）或手动 workflow_dispatch：
     在 windows-latest 按 build_exe.bat 同等方式打文件夹版，
