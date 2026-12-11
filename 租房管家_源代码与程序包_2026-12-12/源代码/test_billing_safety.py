@@ -291,7 +291,7 @@ class BillingSafetyTests(unittest.TestCase):
         backups = [
             name
             for name in os.listdir(self._tmpdir.name)
-            if "pre-v4-from-v2" in name and ".bak" in name
+            if "pre-v5-from-v2" in name and ".bak" in name
         ]
         self.assertTrue(backups, "升级前应生成 .bak 备份文件")
 
@@ -372,6 +372,153 @@ class BillingSafetyTests(unittest.TestCase):
         self.assertEqual(bill.get("rent_start_date"), "")
         room = db.get_room(1) or {}
         self.assertAlmostEqual(room["monthly_rent"], 1500.0, places=2)
+
+    def test_v5_bill_month_index_migration(self) -> None:
+        """V4→V5：仅补 idx_bills_month，账单金额不变。"""
+        path = db.DB_PATH
+        conn = sqlite3.connect(path)
+        try:
+            # 用 V4 完整表结构（含热水/周期列与可 NULL 抄表），但无 idx_bills_month。
+            conn.executescript(
+                """
+                DROP TABLE IF EXISTS bills;
+                DROP TABLE IF EXISTS meter_readings;
+                DROP TABLE IF EXISTS rooms;
+                CREATE TABLE rooms (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    room_no       TEXT    NOT NULL UNIQUE,
+                    tenant_name   TEXT    NOT NULL DEFAULT '',
+                    phone         TEXT    NOT NULL DEFAULT '',
+                    monthly_rent  REAL    NOT NULL DEFAULT 0,
+                    deposit       REAL    NOT NULL DEFAULT 0,
+                    water_price   REAL    NOT NULL DEFAULT 0,
+                    electric_price REAL   NOT NULL DEFAULT 0,
+                    hot_water_price REAL  NOT NULL DEFAULT 0,
+                    fixed_fee     REAL    NOT NULL DEFAULT 0,
+                    start_date    TEXT    NOT NULL DEFAULT '',
+                    end_date      TEXT    NOT NULL DEFAULT '',
+                    next_pay_date TEXT    NOT NULL DEFAULT '',
+                    status        TEXT    NOT NULL DEFAULT '在租'
+                                          CHECK (status IN ('在租', '空置')),
+                    notes         TEXT    NOT NULL DEFAULT ''
+                );
+                CREATE TABLE meter_readings (
+                    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                    room_id          INTEGER NOT NULL,
+                    record_date      TEXT    NOT NULL,
+                    water_reading    REAL,
+                    electric_reading REAL,
+                    hot_water_reading REAL,
+                    notes            TEXT    NOT NULL DEFAULT '',
+                    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+                );
+                CREATE TABLE bills (
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    room_id        INTEGER NOT NULL,
+                    bill_month     TEXT    NOT NULL,
+                    rent_amount    REAL    NOT NULL DEFAULT 0,
+                    water_usage    REAL    NOT NULL DEFAULT 0,
+                    water_fee      REAL    NOT NULL DEFAULT 0,
+                    electric_usage REAL    NOT NULL DEFAULT 0,
+                    electric_fee   REAL    NOT NULL DEFAULT 0,
+                    hot_water_usage REAL   NOT NULL DEFAULT 0,
+                    hot_water_fee  REAL    NOT NULL DEFAULT 0,
+                    other_fee      REAL    NOT NULL DEFAULT 0,
+                    total_amount   REAL    NOT NULL DEFAULT 0,
+                    due_date       TEXT    NOT NULL DEFAULT '',
+                    status         TEXT    NOT NULL DEFAULT '未收'
+                                           CHECK (status IN ('未收', '已收')),
+                    paid_date      TEXT    NOT NULL DEFAULT '',
+                    reading_date   TEXT    NOT NULL DEFAULT '',
+                    prev_water_reading     REAL,
+                    prev_electric_reading  REAL,
+                    current_water_reading  REAL,
+                    current_electric_reading REAL,
+                    prev_hot_water_reading REAL,
+                    current_hot_water_reading REAL,
+                    rent_start_date TEXT   NOT NULL DEFAULT '',
+                    rent_end_date   TEXT   NOT NULL DEFAULT '',
+                    rent_calc_note  TEXT   NOT NULL DEFAULT '',
+                    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE,
+                    UNIQUE (room_id, bill_month)
+                );
+                CREATE INDEX IF NOT EXISTS idx_rooms_status_pay
+                    ON rooms (status, next_pay_date);
+                CREATE INDEX IF NOT EXISTS idx_rooms_status_end
+                    ON rooms (status, end_date);
+                CREATE INDEX IF NOT EXISTS idx_meter_room_date
+                    ON meter_readings (room_id, record_date DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_bills_status_due
+                    ON bills (status, due_date);
+                PRAGMA user_version = 4;
+                INSERT INTO rooms (
+                    room_no, tenant_name, monthly_rent, water_price,
+                    electric_price, hot_water_price, fixed_fee, status
+                ) VALUES ('V5-1', '索引客', 1800, 5, 1.2, 8, 30, '在租');
+                INSERT INTO bills (
+                    room_id, bill_month, rent_amount, water_fee,
+                    electric_fee, hot_water_fee, other_fee, total_amount,
+                    due_date, status
+                ) VALUES (
+                    1, '2026-06', 1800, 20, 36, 16, 30, 1902,
+                    '2026-06-05', '未收'
+                );
+                """
+            )
+            before_total = conn.execute(
+                "SELECT total_amount FROM bills WHERE id = 1"
+            ).fetchone()[0]
+            before_indexes = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type='index' AND name='idx_bills_month'"
+                )
+            }
+            version_before = int(
+                conn.execute("PRAGMA user_version").fetchone()[0]
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(version_before, 4)
+        self.assertEqual(before_indexes, set())
+        self.assertAlmostEqual(before_total, 1902.0, places=2)
+
+        db.init_db()
+
+        check = sqlite3.connect(path)
+        try:
+            version_after = int(
+                check.execute("PRAGMA user_version").fetchone()[0]
+            )
+            index_names = {
+                row[0]
+                for row in check.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type='index' AND name='idx_bills_month'"
+                )
+            }
+            after_total = check.execute(
+                "SELECT total_amount FROM bills WHERE id = 1"
+            ).fetchone()[0]
+        finally:
+            check.close()
+
+        self.assertEqual(version_after, 5)
+        self.assertEqual(version_after, db._SCHEMA_VERSION)
+        self.assertIn("idx_bills_month", index_names)
+        self.assertAlmostEqual(after_total, 1902.0, places=2)
+        bill = db.get_bill(1) or {}
+        self.assertAlmostEqual(bill["total_amount"], 1902.0, places=2)
+        self.assertAlmostEqual(bill["rent_amount"], 1800.0, places=2)
+        backups = [
+            name
+            for name in os.listdir(self._tmpdir.name)
+            if "pre-v5-from-v4" in name and ".bak" in name
+        ]
+        self.assertTrue(backups, "V4→V5 升级前应生成 .bak 备份文件")
 
     def test_decimal_money_rounding_half_up(self) -> None:
         """舍入规则：ROUND_HALF_UP 到分（不是银行家舍入）。"""

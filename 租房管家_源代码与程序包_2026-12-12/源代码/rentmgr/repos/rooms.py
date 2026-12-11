@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Mapping
 
 from rentmgr.db.connection import get_connection
@@ -54,8 +55,13 @@ def add_room(
     status: str = ROOM_STATUS_RENTED,
     notes: str = "",
     hot_water_price: float = 0.0,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> int:
-    """新增房源，返回新记录 id。房号重复会抛出 ValueError。"""
+    """新增房源，返回新记录 id。房号重复会抛出 ValueError。
+
+    传入 ``conn`` 时复用外部事务（批量灌库/迁移脚本可用）。
+    """
     values = _norm_room_values(
         {
             "room_no": room_no,
@@ -77,16 +83,22 @@ def add_room(
     columns = ", ".join(_ROOM_COLUMNS)
     placeholders = ", ".join("?" for _ in _ROOM_COLUMNS)
     params = tuple(values[column] for column in _ROOM_COLUMNS)
-    with get_connection() as conn:
-        duplicated = conn.execute(
+
+    def _do_insert(active_conn: sqlite3.Connection) -> int:
+        duplicated = active_conn.execute(
             "SELECT 1 FROM rooms WHERE room_no = ?", (values["room_no"],)
         ).fetchone()
         if duplicated is not None:
             raise ValueError(f"房号已存在：{values['room_no']}")
-        cursor = conn.execute(
+        cursor = active_conn.execute(
             f"INSERT INTO rooms ({columns}) VALUES ({placeholders})", params
         )
         return int(cursor.lastrowid)
+
+    if conn is not None:
+        return _do_insert(conn)
+    with get_connection() as owned:
+        return _do_insert(owned)
 
 
 def get_room(room_id: int) -> dict | None:

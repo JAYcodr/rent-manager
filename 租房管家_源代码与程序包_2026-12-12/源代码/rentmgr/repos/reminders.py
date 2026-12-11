@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import sqlite3
 from typing import Any
 
 from rentmgr.db.connection import get_connection
@@ -12,7 +13,11 @@ from rentmgr.domain.norms import _coerce_today, _norm_days
 from rentmgr.repos.common import _fetch_all
 
 
-def get_overdue_bills(today: str | dt.date | None = None) -> list[dict]:
+def get_overdue_bills(
+    today: str | dt.date | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
     """筛出已逾期且未收的账单，附带 room_no/tenant_name/phone 与逾期天数。"""
     today_date = _coerce_today(today)
     sql = """
@@ -24,10 +29,12 @@ def get_overdue_bills(today: str | dt.date | None = None) -> list[dict]:
           AND b.due_date < ?
         ORDER BY b.due_date ASC, r.room_no COLLATE NOCASE ASC
     """
-    with get_connection() as conn:
-        rows = _fetch_all(
-            conn, sql, (BILL_STATUS_UNPAID, today_date.isoformat())
-        )
+    params = (BILL_STATUS_UNPAID, today_date.isoformat())
+    if conn is not None:
+        rows = _fetch_all(conn, sql, params)
+    else:
+        with get_connection() as owned:
+            rows = _fetch_all(owned, sql, params)
     for row in rows:
         row["days_overdue"] = (
             today_date - dt.date.fromisoformat(row["due_date"])
@@ -36,7 +43,10 @@ def get_overdue_bills(today: str | dt.date | None = None) -> list[dict]:
 
 
 def get_due_soon_bills(
-    days: int = 7, today: str | dt.date | None = None
+    days: int = 7,
+    today: str | dt.date | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> list[dict]:
     """筛出应交日在今天至 today+days（含）且未收的账单。
 
@@ -56,16 +66,16 @@ def get_due_soon_bills(
           AND b.due_date <= ?
         ORDER BY b.due_date ASC, r.room_no COLLATE NOCASE ASC
     """
-    with get_connection() as conn:
-        rows = _fetch_all(
-            conn,
-            sql,
-            (
-                BILL_STATUS_UNPAID,
-                today_date.isoformat(),
-                end_date.isoformat(),
-            ),
-        )
+    params = (
+        BILL_STATUS_UNPAID,
+        today_date.isoformat(),
+        end_date.isoformat(),
+    )
+    if conn is not None:
+        rows = _fetch_all(conn, sql, params)
+    else:
+        with get_connection() as owned:
+            rows = _fetch_all(owned, sql, params)
     for row in rows:
         row["days_left"] = (
             dt.date.fromisoformat(row["due_date"]) - today_date
@@ -74,7 +84,10 @@ def get_due_soon_bills(
 
 
 def get_upcoming_pay_rooms(
-    days: int = 7, today: str | dt.date | None = None
+    days: int = 7,
+    today: str | dt.date | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> list[dict]:
     """筛出下次交租日不晚于 today+days 的在租房源（含已过交租日）。"""
     days = _norm_days(days, "days")
@@ -87,15 +100,15 @@ def get_upcoming_pay_rooms(
           AND next_pay_date <= ?
         ORDER BY next_pay_date ASC, room_no COLLATE NOCASE ASC
     """
-    with get_connection() as conn:
-        rows = _fetch_all(
-            conn,
-            sql,
-            (
-                ROOM_STATUS_RENTED,
-                end_date.isoformat(),
-            ),
-        )
+    params = (
+        ROOM_STATUS_RENTED,
+        end_date.isoformat(),
+    )
+    if conn is not None:
+        rows = _fetch_all(conn, sql, params)
+    else:
+        with get_connection() as owned:
+            rows = _fetch_all(owned, sql, params)
     for row in rows:
         row["days_left"] = (
             dt.date.fromisoformat(row["next_pay_date"]) - today_date
@@ -104,7 +117,10 @@ def get_upcoming_pay_rooms(
 
 
 def get_expiring_contracts(
-    days: int = 30, today: str | dt.date | None = None
+    days: int = 30,
+    today: str | dt.date | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> list[dict]:
     """筛出合同到期日不晚于 today+days 的在租房源（含已过期合同）。"""
     days = _norm_days(days, "days")
@@ -117,15 +133,15 @@ def get_expiring_contracts(
           AND end_date <= ?
         ORDER BY end_date ASC, room_no COLLATE NOCASE ASC
     """
-    with get_connection() as conn:
-        rows = _fetch_all(
-            conn,
-            sql,
-            (
-                ROOM_STATUS_RENTED,
-                end_date.isoformat(),
-            ),
-        )
+    params = (
+        ROOM_STATUS_RENTED,
+        end_date.isoformat(),
+    )
+    if conn is not None:
+        rows = _fetch_all(conn, sql, params)
+    else:
+        with get_connection() as owned:
+            rows = _fetch_all(owned, sql, params)
     for row in rows:
         row["days_left"] = (
             dt.date.fromisoformat(row["end_date"]) - today_date
@@ -140,10 +156,17 @@ def get_startup_warnings(
 ) -> dict[str, Any]:
     """启动预警汇总：逾期账单、即将到期未收账单、待交租、合同到期。"""
     today_date = _coerce_today(today)
-    return {
-        "today": today_date.isoformat(),
-        "overdue_bills": get_overdue_bills(today_date),
-        "due_soon_bills": get_due_soon_bills(pay_days, today_date),
-        "upcoming_pay_rooms": get_upcoming_pay_rooms(pay_days, today_date),
-        "expiring_contracts": get_expiring_contracts(contract_days, today_date),
-    }
+    with get_connection() as conn:
+        return {
+            "today": today_date.isoformat(),
+            "overdue_bills": get_overdue_bills(today_date, conn=conn),
+            "due_soon_bills": get_due_soon_bills(
+                pay_days, today_date, conn=conn
+            ),
+            "upcoming_pay_rooms": get_upcoming_pay_rooms(
+                pay_days, today_date, conn=conn
+            ),
+            "expiring_contracts": get_expiring_contracts(
+                contract_days, today_date, conn=conn
+            ),
+        }

@@ -230,23 +230,34 @@ def list_meter_readings(room_id: int, limit: int | None = None) -> list[dict]:
         return _fetch_all(conn, sql, tuple(params))
 
 
-def get_latest_meter_reading(room_id: int) -> dict | None:
-    """获取某房间最近一条抄表记录（可能只包含部分表读数）。"""
+def get_latest_meter_reading(
+    room_id: int,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict | None:
+    """获取某房间最近一条抄表记录（可能只包含部分表读数）。
+
+    传入 ``conn`` 时复用外部连接（例如出账页一次加载多条读数）。
+    """
     room_id = _norm_id(room_id, "room_id")
-    with get_connection() as conn:
-        return _fetch_one(
-            conn,
-            """
-            SELECT * FROM meter_readings
-            WHERE room_id = ?
-            ORDER BY record_date DESC, id DESC
-            LIMIT 1
-            """,
-            (room_id,),
-        )
+    sql = """
+        SELECT * FROM meter_readings
+        WHERE room_id = ?
+        ORDER BY record_date DESC, id DESC
+        LIMIT 1
+    """
+    params = (room_id,)
+    if conn is not None:
+        return _fetch_one(conn, sql, params)
+    with get_connection() as owned:
+        return _fetch_one(owned, sql, params)
 
 
-def get_latest_utility_readings(room_id: int) -> dict[str, Any]:
+def get_latest_utility_readings(
+    room_id: int,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
     """分别获取冷水、热水、电表各自最近一次非 NULL 底数与抄表日期。
 
     返回结构（没有记录的项为 None）：
@@ -257,6 +268,7 @@ def get_latest_utility_readings(room_id: int) -> dict[str, Any]:
     }
 
     这样只抄某一项表时，不会覆盖其他两项的上期底数。
+    传入 ``conn`` 时复用外部连接。
     """
     room_id = _norm_id(room_id, "room_id")
     result: dict[str, Any] = {
@@ -269,10 +281,11 @@ def get_latest_utility_readings(room_id: int) -> dict[str, Any]:
         ("hot_water", "hot_water_reading"),
         ("electric", "electric_reading"),
     )
-    with get_connection() as conn:
+
+    def _fill(active: sqlite3.Connection) -> None:
         for key, column in columns:
             row = _fetch_one(
-                conn,
+                active,
                 f"""
                 SELECT record_date, {column} AS reading
                 FROM meter_readings
@@ -287,6 +300,12 @@ def get_latest_utility_readings(room_id: int) -> dict[str, Any]:
                     "reading": row["reading"],
                     "record_date": row["record_date"],
                 }
+
+    if conn is not None:
+        _fill(conn)
+    else:
+        with get_connection() as owned:
+            _fill(owned)
     return result
 
 
