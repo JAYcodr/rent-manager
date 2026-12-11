@@ -22,6 +22,7 @@ import database as db
 # 子进程脚本：在指定崩溃点打印 READY 后睡眠，等待父进程强杀。
 _CRASH_CHILD = textwrap.dedent(
     r"""
+    import datetime as dt
     import os
     import sys
     import time
@@ -33,6 +34,7 @@ _CRASH_CHILD = textwrap.dedent(
     point = sys.argv[3]
     room_no = sys.argv[4] if len(sys.argv) > 4 else "CRASH"
     db.DB_PATH = db_path
+    today = dt.date.today().isoformat()
 
     def hook(name: str) -> None:
         if name != point:
@@ -62,7 +64,7 @@ _CRASH_CHILD = textwrap.dedent(
             electric_fee=20,
             total_amount=1570,
             due_date="2026-12-15",
-            reading_date="2026-12-12",
+            reading_date=today,
             prev_water_reading=100,
             current_water_reading=110,
             prev_electric_reading=200,

@@ -171,12 +171,13 @@ class BillingSafetyTests(unittest.TestCase):
 
     def test_create_bill_with_reading_is_atomic(self) -> None:
         room_id = db.add_room("Z-5", monthly_rent=1000, next_pay_date="2026-12-15")
+        today = dt.date.today().isoformat()
         reading_id, bill_id = db.create_bill_with_optional_reading(
             room_id=room_id,
             bill_month="2026-12",
             rent_amount=1000,
             due_date="2026-12-15",
-            reading_date="2026-12-12",
+            reading_date=today,
             current_water_reading=12,
             current_electric_reading=100,
             rent_start_date="2026-12-15",
@@ -187,7 +188,7 @@ class BillingSafetyTests(unittest.TestCase):
         self.assertGreater(bill_id, 0)
         self.assertEqual(
             (db.get_meter_reading(reading_id) or {})["record_date"],
-            "2026-12-12",
+            today,
         )
 
         # 同月重复出账应整笔失败，且不能残留第二笔抄表。
@@ -198,7 +199,7 @@ class BillingSafetyTests(unittest.TestCase):
                 bill_month="2026-12",
                 rent_amount=1000,
                 due_date="2026-12-15",
-                reading_date="2026-12-12",
+                reading_date=today,
                 current_water_reading=20,
                 rent_start_date="2026-12-15",
                 rent_end_date="2027-01-14",
@@ -207,62 +208,54 @@ class BillingSafetyTests(unittest.TestCase):
         self.assertEqual(len(db.list_meter_readings(room_id)), before)
 
     def test_future_meter_date_poisons_latest_and_overcharges(self) -> None:
-        """红线复现：未来抄表日会盖过真实更新底数，导致下期水电多收。
-
-        场景：提前出账把抄表日写成结算结束日 2027-01-14（读数 110）；
-        之后真实补记 2026-12-20 的 125。按日期倒序“最新”仍是 110，
-        下期从 130 计费时用量变成 20，而正确用量应为 5。
-        """
+        """红线：未来抄表日写入已被拒绝，不再污染最新底数。"""
         room_id = db.add_room(
             "Z-FUT",
             monthly_rent=1000,
             water_price=5,
             electric_price=1,
         )
-        db.add_meter_reading(
-            room_id,
-            "2027-01-14",
-            water_reading=110,
-            notes="错误的未来抄表日",
-        )
-        db.add_meter_reading(
-            room_id,
-            "2026-12-20",
-            water_reading=125,
-            notes="真实抄表",
-        )
-        latest = db.get_latest_utility_readings(room_id)
-        self.assertEqual(latest["water"]["reading"], 110.0)
-        self.assertEqual(latest["water"]["record_date"], "2027-01-14")
-
-        current = 130.0
-        poisoned_prev = float(latest["water"]["reading"])
-        correct_prev = 125.0
-        poisoned_usage = round(current - poisoned_prev, 2)
-        correct_usage = round(current - correct_prev, 2)
-        self.assertAlmostEqual(poisoned_usage, 20.0, places=2)
-        self.assertAlmostEqual(correct_usage, 5.0, places=2)
-        self.assertGreater(poisoned_usage, correct_usage)
+        with self.assertRaises(ValueError):
+            db.add_meter_reading(
+                room_id,
+                "2099-01-14",
+                water_reading=110,
+                notes="错误的未来抄表日",
+            )
+        with self.assertRaises(ValueError):
+            db.create_bill_with_optional_reading(
+                room_id=room_id,
+                bill_month="2026-12",
+                rent_amount=1000,
+                due_date="2026-12-15",
+                reading_date="2099-01-14",
+                current_water_reading=110,
+                rent_start_date="2026-12-15",
+                rent_end_date="2099-01-14",
+                save_meter_reading=True,
+            )
+        self.assertEqual(db.list_meter_readings(room_id), [])
 
     def test_same_day_readings_use_later_id_as_latest(self) -> None:
         """正确方案：抄表日用当天；同日多期靠更大 id 作为最新底数。"""
         room_id = db.add_room("Z-SAME", monthly_rent=1000)
+        today = dt.date.today().isoformat()
         first = db.add_meter_reading(
             room_id,
-            "2026-12-12",
+            today,
             water_reading=110,
             notes="抄表出账（结算至 2027-01-14）",
         )
         second = db.add_meter_reading(
             room_id,
-            "2026-12-12",
+            today,
             water_reading=125,
             notes="抄表出账（结算至 2027-02-14）",
         )
         self.assertGreater(second, first)
         latest = db.get_latest_utility_readings(room_id)
         self.assertEqual(latest["water"]["reading"], 125.0)
-        self.assertEqual(latest["water"]["record_date"], "2026-12-12")
+        self.assertEqual(latest["water"]["record_date"], today)
         current = 130.0
         usage = round(current - float(latest["water"]["reading"]), 2)
         self.assertAlmostEqual(usage, 5.0, places=2)
