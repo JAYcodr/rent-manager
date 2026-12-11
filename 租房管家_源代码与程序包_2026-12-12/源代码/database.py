@@ -1012,6 +1012,13 @@ def add_bill(
     elif values["paid_date"]:
         raise ValueError("未收账单不应填写实收日期")
 
+    if values["rent_start_date"] and values["rent_end_date"]:
+        if values["rent_end_date"] < values["rent_start_date"]:
+            raise ValueError(
+                "租金结算结束日不能早于开始日："
+                f"{values['rent_end_date']} < {values['rent_start_date']}"
+            )
+
     insert_columns = ("room_id",) + _BILL_COLUMNS
     columns = ", ".join(insert_columns)
     placeholders = ", ".join("?" for _ in insert_columns)
@@ -1027,6 +1034,36 @@ def add_bill(
         ).fetchone()
         if duplicated is not None:
             raise ValueError(f"房间已存在 {bill_month} 的账单")
+        if values["rent_start_date"] and values["rent_end_date"]:
+            overlap = _fetch_one(
+                conn,
+                """
+                SELECT b.id, b.bill_month, b.rent_start_date, b.rent_end_date,
+                       r.room_no
+                FROM bills AS b
+                JOIN rooms AS r ON r.id = b.room_id
+                WHERE b.room_id = ?
+                  AND b.rent_start_date <> ''
+                  AND b.rent_end_date <> ''
+                  AND b.rent_start_date <= ?
+                  AND b.rent_end_date >= ?
+                ORDER BY b.rent_start_date ASC, b.id ASC
+                LIMIT 1
+                """,
+                (
+                    room_id,
+                    values["rent_end_date"],
+                    values["rent_start_date"],
+                ),
+            )
+            if overlap is not None:
+                raise ValueError(
+                    f"房号 {overlap['room_no']} 的租金结算周期 "
+                    f"{values['rent_start_date']} 至 {values['rent_end_date']} "
+                    f"与已有 {overlap['bill_month']} 账单"
+                    f"（{overlap['rent_start_date']} 至 "
+                    f"{overlap['rent_end_date']}）重叠"
+                )
         cursor = conn.execute(
             f"INSERT INTO bills ({columns}) VALUES ({placeholders})",
             params,
@@ -1181,6 +1218,81 @@ def get_overdue_bills(today: str | dt.date | None = None) -> list[dict]:
     return rows
 
 
+def get_due_soon_bills(
+    days: int = 7, today: str | dt.date | None = None
+) -> list[dict]:
+    """筛出应交日在今天至 today+days（含）且未收的账单。
+
+    与 get_overdue_bills 互补：后者只看已过应交日；本函数覆盖“即将到期但仍未过期”
+    的未收账单，避免房源下次交租日已顺延后漏掉旧账单提醒。
+    """
+    days = _norm_days(days, "days")
+    today_date = _coerce_today(today)
+    end_date = today_date + dt.timedelta(days=days)
+    sql = """
+        SELECT b.*, r.room_no, r.tenant_name, r.phone
+        FROM bills AS b
+        JOIN rooms AS r ON r.id = b.room_id
+        WHERE b.status = ?
+          AND b.due_date <> ''
+          AND b.due_date >= ?
+          AND b.due_date <= ?
+        ORDER BY b.due_date ASC, r.room_no COLLATE NOCASE ASC
+    """
+    with get_connection() as conn:
+        rows = _fetch_all(
+            conn,
+            sql,
+            (
+                BILL_STATUS_UNPAID,
+                today_date.isoformat(),
+                end_date.isoformat(),
+            ),
+        )
+    for row in rows:
+        row["days_left"] = (
+            dt.date.fromisoformat(row["due_date"]) - today_date
+        ).days
+    return rows
+
+
+def find_overlapping_rent_bills(
+    room_id: int,
+    rent_start_date: str,
+    rent_end_date: str,
+    exclude_bill_id: int | None = None,
+) -> list[dict]:
+    """查找同一房源租金结算周期与给定区间重叠的已有账单。
+
+    区间均为闭区间（含首尾）。未填写结算周期的旧账单不参与重叠判断。
+    """
+    room_id = _norm_id(room_id, "room_id")
+    start = _norm_date(rent_start_date, "rent_start_date", required=True)
+    end = _norm_date(rent_end_date, "rent_end_date", required=True)
+    if end < start:
+        raise ValueError(
+            f"rent_end_date 不能早于 rent_start_date：{end} < {start}"
+        )
+    sql = """
+        SELECT b.*, r.room_no, r.tenant_name
+        FROM bills AS b
+        JOIN rooms AS r ON r.id = b.room_id
+        WHERE b.room_id = ?
+          AND b.rent_start_date <> ''
+          AND b.rent_end_date <> ''
+          AND b.rent_start_date <= ?
+          AND b.rent_end_date >= ?
+    """
+    params: list[Any] = [room_id, end, start]
+    if exclude_bill_id is not None:
+        sql += " AND b.id <> ?"
+        params.append(_norm_id(exclude_bill_id, "exclude_bill_id"))
+    sql += " ORDER BY b.rent_start_date ASC, b.id ASC"
+    with get_connection() as conn:
+        _require_room(conn, room_id)
+        return _fetch_all(conn, sql, tuple(params))
+
+
 def get_upcoming_pay_rooms(
     days: int = 7, today: str | dt.date | None = None
 ) -> list[dict]:
@@ -1246,11 +1358,12 @@ def get_startup_warnings(
     pay_days: int = 7,
     contract_days: int = 30,
 ) -> dict[str, Any]:
-    """启动预警汇总：逾期账单、待交租（含逾期）、合同到期（含过期）。"""
+    """启动预警汇总：逾期账单、即将到期未收账单、待交租、合同到期。"""
     today_date = _coerce_today(today)
     return {
         "today": today_date.isoformat(),
         "overdue_bills": get_overdue_bills(today_date),
+        "due_soon_bills": get_due_soon_bills(pay_days, today_date),
         "upcoming_pay_rooms": get_upcoming_pay_rooms(pay_days, today_date),
         "expiring_contracts": get_expiring_contracts(contract_days, today_date),
     }
@@ -1259,6 +1372,35 @@ def get_startup_warnings(
 # ---------------------------------------------------------------------------
 # 租金结算周期算法
 # ---------------------------------------------------------------------------
+
+
+def align_pay_day_to_month(bill_month: str, pay_day: int) -> str:
+    """把交租日号对齐到指定账单月份，返回 YYYY-MM-DD。
+
+    例如 pay_day=31、bill_month=2026-02 -> 2026-02-28。
+    """
+    month_text = _norm_month(bill_month)
+    if isinstance(pay_day, bool):
+        raise ValueError("pay_day 必须是 1-31 的整数")
+    try:
+        day = int(pay_day)
+    except (TypeError, ValueError):
+        raise ValueError(f"pay_day 必须是 1-31 的整数，收到：{pay_day!r}") from None
+    if day < 1 or day > 31:
+        raise ValueError(f"pay_day 必须是 1-31 的整数，收到：{pay_day!r}")
+    year, month = map(int, month_text.split("-"))
+    last_day = calendar.monthrange(year, month)[1]
+    return dt.date(year, month, min(day, last_day)).isoformat()
+
+
+def default_rent_period_for_pay_day(
+    bill_month: str, pay_day: int
+) -> tuple[str, str]:
+    """按账单月份与交租日号生成默认结算周期（满 1 个对日月）。"""
+    start_text = align_pay_day_to_month(bill_month, pay_day)
+    start = dt.date.fromisoformat(start_text)
+    end = _period_full_month_end(start, 1)
+    return start_text, end.isoformat()
 
 
 def _period_full_month_end(
@@ -2051,6 +2193,12 @@ def _run_self_test() -> int:
                 and warnings["overdue_bills"][0]["days_overdue"] == 5,
             )
             check(
+                "启动预警：7 天内到期未收账单",
+                len(warnings["due_soon_bills"]) == 1
+                and warnings["due_soon_bills"][0]["room_no"] == "102"
+                and warnings["due_soon_bills"][0]["days_left"] == 5,
+            )
+            check(
                 "启动预警：未来 7 天内待交租",
                 [row["room_no"] for row in warnings["upcoming_pay_rooms"]]
                 == ["101"],
@@ -2060,6 +2208,110 @@ def _run_self_test() -> int:
                 [row["room_no"] for row in warnings["expiring_contracts"]]
                 == ["101"],
             )
+
+            # 场景：1 月账单已收并顺延下次交租日后，12 月未收账单仍须出现在即将到期提醒。
+            room_gap = add_room(
+                room_no="201",
+                tenant_name="提醒漏报用例",
+                monthly_rent=600,
+                next_pay_date="2027-01-15",
+                status=ROOM_STATUS_RENTED,
+            )
+            add_bill(
+                room_gap,
+                "2026-12",
+                rent_amount=600,
+                due_date=(today + dt.timedelta(days=3)).isoformat(),
+                rent_start_date="2026-12-15",
+                rent_end_date="2027-01-14",
+                rent_calc_note="满1个月",
+            )
+            add_bill(
+                room_gap,
+                "2027-01",
+                rent_amount=600,
+                due_date="2027-01-15",
+                status=BILL_STATUS_PAID,
+                paid_date=today.isoformat(),
+                rent_start_date="2027-01-15",
+                rent_end_date="2027-02-14",
+                rent_calc_note="满1个月",
+            )
+            gap_warnings = get_startup_warnings(today=today, pay_days=7)
+            check(
+                "交租日已顺延时仍提醒即将到期的未收账单",
+                any(
+                    row["room_no"] == "201" and row["days_left"] == 3
+                    for row in gap_warnings["due_soon_bills"]
+                )
+                and not any(
+                    row["room_no"] == "201"
+                    for row in gap_warnings["overdue_bills"]
+                )
+                and not any(
+                    row["room_no"] == "201"
+                    for row in gap_warnings["upcoming_pay_rooms"]
+                ),
+            )
+            delete_room(room_gap)
+
+            aligned = align_pay_day_to_month("2027-01", 15)
+            period = default_rent_period_for_pay_day("2027-01", 15)
+            check(
+                "账单月份对齐应交日与结算周期",
+                aligned == "2027-01-15"
+                and period == ("2027-01-15", "2027-02-14"),
+            )
+            check(
+                "月末交租日对齐到 2 月最后一天",
+                align_pay_day_to_month("2026-02", 31) == "2026-02-28"
+                and align_pay_day_to_month("2024-02", 31) == "2024-02-29",
+            )
+
+            overlap_room = add_room(
+                room_no="301",
+                tenant_name="周期重叠用例",
+                monthly_rent=1000,
+                next_pay_date="2026-12-15",
+            )
+            add_bill(
+                overlap_room,
+                "2026-12",
+                rent_amount=1000,
+                due_date="2026-12-15",
+                rent_start_date="2026-12-15",
+                rent_end_date="2027-01-14",
+            )
+            try:
+                add_bill(
+                    overlap_room,
+                    "2027-01",
+                    rent_amount=1000,
+                    due_date="2027-01-01",
+                    rent_start_date="2027-01-01",
+                    rent_end_date="2027-01-31",
+                )
+                overlap_blocked = False
+            except ValueError as exc:
+                overlap_blocked = "重叠" in str(exc)
+            check("拒绝同一房源租金周期重叠账单", overlap_blocked)
+            adjacent_ok = add_bill(
+                overlap_room,
+                "2027-01",
+                rent_amount=1000,
+                due_date="2027-01-15",
+                rent_start_date="2027-01-15",
+                rent_end_date="2027-02-14",
+            )
+            check(
+                "相邻但不重叠的结算周期允许出账",
+                adjacent_ok > 0
+                and find_overlapping_rent_bills(
+                    overlap_room, "2027-02-15", "2027-03-14"
+                )
+                == [],
+            )
+            delete_room(overlap_room)
 
             # 已过交租日、已过期合同仍须保留在预警中，days_left 允许负数。
             room_c = add_room(
@@ -2285,9 +2537,13 @@ __all__ = [
     "mark_bill_paid",
     "mark_bill_unpaid",
     "get_overdue_bills",
+    "get_due_soon_bills",
+    "find_overlapping_rent_bills",
     "get_upcoming_pay_rooms",
     "get_expiring_contracts",
     "get_startup_warnings",
+    "align_pay_day_to_month",
+    "default_rent_period_for_pay_day",
     "calculate_period_rent",
 ]
 

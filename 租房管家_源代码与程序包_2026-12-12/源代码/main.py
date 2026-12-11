@@ -881,9 +881,13 @@ class RoomDialog(tk.Toplevel):
 
     # -- 表单处理 -----------------------------------------------------------
 
-    def _read_money(self, key: str, label: str) -> float:
+    def _read_money(
+        self, key: str, label: str, *, required: bool = False
+    ) -> float:
         raw = self.vars[key].get().strip()
         if not raw:
+            if required:
+                raise ValueError(f"请填写{label}")
             return 0.0
         try:
             value = float(raw)
@@ -921,7 +925,9 @@ class RoomDialog(tk.Toplevel):
             "room_no": room_no,
             "tenant_name": self.vars["tenant_name"].get().strip(),
             "phone": self.vars["phone"].get().strip(),
-            "monthly_rent": self._read_money("monthly_rent", "月租金"),
+            "monthly_rent": self._read_money(
+                "monthly_rent", "月租金", required=True
+            ),
             "deposit": self._read_money("deposit", "押金"),
             "water_price": self._read_money("water_price", "水费单价"),
             "electric_price": self._read_money(
@@ -2033,7 +2039,7 @@ class BillingPage(ttk.Frame):
             columns=[item[0] for item in columns],
             show="headings",
             selectmode="browse",
-            height=4,
+            height=10,
         )
         for key, heading, width, anchor in columns:
             self.bill_tree.heading(key, text=heading, anchor=anchor)
@@ -2148,7 +2154,11 @@ class BillingPage(ttk.Frame):
         entry = ttk.Entry(cell, textvariable=variable)
         entry.pack(fill="x", expand=True)
         entry.bind("<Return>", lambda _event: self.preview_bill())
-        entry.bind("<KeyRelease>", self._on_form_edited)
+        if caption.startswith("账单月份"):
+            entry.bind("<KeyRelease>", self._on_bill_month_edited)
+            entry.bind("<FocusOut>", self._on_bill_month_edited)
+        else:
+            entry.bind("<KeyRelease>", self._on_form_edited)
         self.input_entries.append(entry)
         return entry
 
@@ -2259,13 +2269,7 @@ class BillingPage(ttk.Frame):
             self.electric_var.set("")
             self.hot_water_var.set("")
             self.extra_fee_var.set("0")
-            next_pay = str(room.get("next_pay_date") or "").strip()
-            self.due_date_var.set(
-                next_pay or dt.date.today().isoformat()
-            )
-            default_start, default_end = self._default_rent_period(room)
-            self.rent_start_var.set(default_start)
-            self.rent_end_var.set(default_end)
+            self._sync_due_and_rent_period(room)
         self._reset_preview()
 
         # 没有历史底数也允许直接出账；只有没有房源时才禁用。
@@ -2280,8 +2284,64 @@ class BillingPage(ttk.Frame):
         else:
             self._set_status("填写本次读数后点击“预览计算”。", "info")
 
+    def _pay_day_from_room(self, room: dict | None) -> int:
+        """取房源交租日号；无下次交租日时回退到当前应交日或 1 号。"""
+        if room is not None:
+            next_pay_text = str(room.get("next_pay_date") or "").strip()
+            if ISO_DATE_PATTERN.fullmatch(next_pay_text):
+                try:
+                    return dt.date.fromisoformat(next_pay_text).day
+                except (ValueError, OverflowError):
+                    pass
+        due_raw = self.due_date_var.get().strip()
+        if ISO_DATE_PATTERN.fullmatch(due_raw):
+            try:
+                return dt.date.fromisoformat(due_raw).day
+            except (ValueError, OverflowError):
+                pass
+        return 1
+
+    def _current_bill_month_or_none(self) -> str | None:
+        raw = self.bill_month_var.get().strip()
+        if not ISO_MONTH_PATTERN.fullmatch(raw):
+            return None
+        try:
+            return dt.datetime.strptime(raw, "%Y-%m").strftime("%Y-%m")
+        except (ValueError, OverflowError):
+            return None
+
+    def _sync_due_and_rent_period(
+        self, room: dict | None = None
+    ) -> bool:
+        """按当前账单月份重算应交日与默认租金周期；月份非法时不改写。"""
+        bill_month = self._current_bill_month_or_none()
+        if bill_month is None:
+            return False
+        room = room if room is not None else self.current_room
+        pay_day = self._pay_day_from_room(room)
+        try:
+            due = db.align_pay_day_to_month(bill_month, pay_day)
+            start, end = db.default_rent_period_for_pay_day(
+                bill_month, pay_day
+            )
+        except (ValueError, OverflowError):
+            return False
+        self.due_date_var.set(due)
+        self.rent_start_var.set(start)
+        self.rent_end_var.set(end)
+        return True
+
     def _default_rent_period(self, room: dict) -> tuple[str, str]:
-        """按房源 next_pay_date 或当月 1 号推算默认结算周期。"""
+        """按账单月份 + 交租日号推算默认结算周期；月份非法时回退旧逻辑。"""
+        bill_month = self._current_bill_month_or_none()
+        pay_day = self._pay_day_from_room(room)
+        if bill_month is not None:
+            try:
+                return db.default_rent_period_for_pay_day(
+                    bill_month, pay_day
+                )
+            except (ValueError, OverflowError):
+                pass
         today = dt.date.today()
         start = today.replace(day=1)
         next_pay_text = str(room.get("next_pay_date") or "").strip()
@@ -2427,6 +2487,24 @@ class BillingPage(ttk.Frame):
     def _on_form_edited(self, _event: tk.Event | None = None) -> None:
         if self._preview_shown:
             self._reset_preview()
+            self._set_status(
+                "参数已修改，请重新点击“预览计算”。", "info"
+            )
+
+    def _on_bill_month_edited(
+        self, _event: tk.Event | None = None
+    ) -> None:
+        """账单月份变更时同步应交日与租金周期，并清空旧预览。"""
+        synced = self._sync_due_and_rent_period()
+        if self._preview_shown:
+            self._reset_preview()
+        if synced:
+            self._set_status(
+                "账单月份已变更，已按该月重算应交日与租金周期；"
+                "请核对后重新预览。",
+                "info",
+            )
+        elif self._preview_shown:
             self._set_status(
                 "参数已修改，请重新点击“预览计算”。", "info"
             )
@@ -2720,16 +2798,22 @@ class BillingPage(ttk.Frame):
             )
         )
         if first_base_items:
+            first_base_detail = "、".join(
+                f"{label} {qty_text(value)}"
+                for label, value in first_base_items
+            )
+            # 预览阶段尚未写入数据库，措辞必须是“将记录”，避免误导。
             first_base_notice = (
-                "已记录首次底数："
-                + "、".join(
-                    f"{label} {qty_text(value)}"
-                    for label, value in first_base_items
-                )
-                + "；本期按 0 计费，下期开始计费。"
+                f"将记录首次底数：{first_base_detail}；"
+                "本期按 0 计费，下期开始计费。"
+            )
+            first_base_saved_notice = (
+                f"已记录首次底数：{first_base_detail}；"
+                "本期按 0 计费，下期开始计费。"
             )
         else:
             first_base_notice = ""
+            first_base_saved_notice = ""
 
         return {
             "room": room,
@@ -2764,6 +2848,7 @@ class BillingPage(ttk.Frame):
             "has_any_current": has_any_current,
             "first_base_items": first_base_items,
             "first_base_notice": first_base_notice,
+            "first_base_saved_notice": first_base_saved_notice,
         }
 
     def _apply_preview(self, data: dict[str, Any]) -> None:
@@ -2870,7 +2955,12 @@ class BillingPage(ttk.Frame):
         self._sync_calc_buttons()
         self._set_status("正在保存抄表记录与账单...", "info")
 
-        record_date = dt.date.today().isoformat()
+        # 用结算结束日作为抄表日期，避免同一天连出多期时出现重复同日记录。
+        record_date = (
+            str(data.get("rent_end_date") or "").strip()
+            or str(data.get("due_date") or "").strip()
+            or dt.date.today().isoformat()
+        )
         reading_id: int | None = None
         bill_id: int | None = None
         has_any_current = bool(data["has_any_current"])
@@ -2957,7 +3047,9 @@ class BillingPage(ttk.Frame):
             else "本次未填写读数，未新增抄表记录，水电费用按 0 计。"
         )
         first_base_notice = str(
-            data.get("first_base_notice") or ""
+            data.get("first_base_saved_notice")
+            or data.get("first_base_notice")
+            or ""
         ).strip()
         result_message = (
             f"已生成房号 {room['room_no']} 的 "
@@ -4927,7 +5019,7 @@ class RentApp(tk.Tk):
         self.warning_sections: dict[str, WarningSection] = {}
         overdue = WarningSection(
             content,
-            title="已逾期未收账单",
+            title="未收账单（逾期/7天内）",
             unit="笔",
             accent=RED,
             row_bg=RED_BG,
@@ -4937,9 +5029,9 @@ class RentApp(tk.Tk):
                 ("tenant", "租客", 110, "w"),
                 ("due_date", "应交日期", 112, "center"),
                 ("amount", "金额", 108, "e"),
-                ("days", "逾期", 68, "center"),
+                ("days", "天数", 68, "center"),
             ),
-            empty_text="✓ 没有逾期未收账单，收款状态良好。",
+            empty_text="✓ 没有逾期或即将到期的未收账单。",
             on_open=self.open_room_from_warning,
             font_family=self.ui_font_family,
             title_font=self.font_section,
@@ -5372,11 +5464,13 @@ class RentApp(tk.Tk):
             return
 
         overdue = warnings.get("overdue_bills", [])
+        due_soon = warnings.get("due_soon_bills", [])
         upcoming = warnings.get("upcoming_pay_rooms", [])
         expiring = warnings.get("expiring_contracts", [])
+        unpaid_reminders = list(overdue) + list(due_soon)
 
         self.warning_sections["overdue"].update_rows(
-            overdue, self._build_overdue_row
+            unpaid_reminders, self._build_overdue_row
         )
         self.warning_sections["upcoming"].update_rows(
             upcoming, self._build_upcoming_row
@@ -5392,7 +5486,9 @@ class RentApp(tk.Tk):
             text=f"{len(vacant)} 套", fg=TEXT
         )
 
-        pending = len(overdue) + len(upcoming) + len(expiring)
+        pending = (
+            len(overdue) + len(due_soon) + len(upcoming) + len(expiring)
+        )
         pending_label = self.stat_value_labels["pending"]
         pending_label.configure(
             text=f"{pending} 项", fg=RED if pending else GREEN
@@ -5541,12 +5637,25 @@ class RentApp(tk.Tk):
         self, row: dict
     ) -> tuple[str, int, tuple[str, ...]]:
         iid = f"bill-{row['id']}"
+        if row.get("days_overdue") is not None:
+            try:
+                overdue_days = int(row["days_overdue"])
+            except (TypeError, ValueError, OverflowError):
+                day_label = "—"
+            else:
+                day_label = (
+                    "今天到期"
+                    if overdue_days <= 0
+                    else f"逾期 {overdue_days} 天"
+                )
+        else:
+            day_label = days_text(row.get("days_left"))
         values = (
             str(row.get("room_no", "")),
             name_text(row.get("tenant_name")),
             date_text(row.get("due_date")),
             money_text(row.get("total_amount")),
-            days_text(row.get("days_overdue")),
+            day_label,
         )
         return iid, int(row["room_id"]), values
 
