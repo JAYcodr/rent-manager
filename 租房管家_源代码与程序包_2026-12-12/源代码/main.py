@@ -5971,45 +5971,66 @@ class RentApp(tk.Tk):
 # ---------------------------------------------------------------------------
 
 
+def _startup_error(title: str, message: str) -> None:
+    """在无主窗口时弹出启动错误（尽量不依赖 App 已创建）。"""
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showerror(title, message, parent=root)
+    root.destroy()
+
+
 def main() -> int:
     _enable_windows_dpi_awareness()
+    instance_lock: db.InstanceLock | None = None
     try:
-        db.init_db()
+        # 单实例锁：避免双开同时改同一 rent.db；崩溃后 OS 会释放锁，不会永久锁死。
+        instance_lock = db.acquire_instance_lock()
+    except db.InstanceLockError as exc:
+        _startup_error("无法启动", str(exc))
+        return 1
     except Exception as exc:
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror(
+        _startup_error(
             "启动失败",
-            f"无法初始化数据库 rent.db：\n{exc}",
-            parent=root,
+            f"无法创建单实例锁：\n{exc}",
         )
-        root.destroy()
         return 1
 
     try:
-        exporter.ensure_export_dir()
-    except Exception:
-        # 导出时会再次尝试创建；这里失败不阻塞主程序启动。
-        pass
-
-    try:
-        app = RentApp()
-    except Exception as exc:
         try:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showerror(
+            db.init_db()
+        except db.SchemaTooNewError as exc:
+            _startup_error("数据库版本过新", str(exc))
+            return 1
+        except db.DatabaseIntegrityError as exc:
+            _startup_error("数据库可能已损坏", str(exc))
+            return 1
+        except Exception as exc:
+            _startup_error(
                 "启动失败",
-                f"界面初始化失败：\n{exc}",
-                parent=root,
+                f"无法初始化数据库 rent.db：\n{exc}",
             )
-            root.destroy()
-        except Exception:
-            pass
-        return 1
+            return 1
 
-    app.mainloop()
-    return 0
+        try:
+            exporter.ensure_export_dir()
+        except Exception:
+            # 导出时会再次尝试创建；这里失败不阻塞主程序启动。
+            pass
+
+        try:
+            app = RentApp()
+        except Exception as exc:
+            try:
+                _startup_error("启动失败", f"界面初始化失败：\n{exc}")
+            except Exception:
+                pass
+            return 1
+
+        app.mainloop()
+        return 0
+    finally:
+        if instance_lock is not None:
+            instance_lock.release()
 
 
 if __name__ == "__main__":

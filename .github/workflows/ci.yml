@@ -82,3 +82,12 @@ jobs:
           else
             python test_upgrade_restore_drill.py
           fi
+
+      - name: Run data safety / crash recovery tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_data_safety.py
+          else
+            python test_data_safety.py
+          fi

@@ -32,19 +32,38 @@ import sqlite3
 import sys
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # 常量与路径
 # ---------------------------------------------------------------------------
 
 DB_FILENAME = "rent.db"
+LOCK_FILENAME = "rent.db.lock"
 _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
 
 # 金额量化到「分」；全程序统一 ROUND_HALF_UP（四舍五入，不是银行家舍入）。
 MONEY_CENT = Decimal("0.01")
 MONEY_ROUNDING = ROUND_HALF_UP
+
+# 写冲突等待（毫秒）。桌面单用户场景下配合单实例锁与 BEGIN IMMEDIATE。
+_BUSY_TIMEOUT_MS = 10_000
+
+# 崩溃演练钩子：仅测试注入。生产默认 None，不得改变金额计算。
+_CRASH_HOOK: Callable[[str], None] | None = None
+
+
+class SchemaTooNewError(RuntimeError):
+    """数据库 user_version 高于当前程序支持版本；拒绝打开，绝不降级改写。"""
+
+
+class DatabaseIntegrityError(RuntimeError):
+    """PRAGMA quick_check 失败；提示备份，不自动覆盖原库。"""
+
+
+class InstanceLockError(RuntimeError):
+    """无法获取单实例锁（另一进程正在使用同一目录下的库）。"""
 
 
 def _application_dir() -> str:
@@ -58,6 +77,13 @@ def _application_dir() -> str:
 
 APP_DIR = _application_dir()
 DB_PATH = os.path.join(APP_DIR, DB_FILENAME)
+
+
+def _crash_point(name: str) -> None:
+    """测试用崩溃注入点；生产环境 _CRASH_HOOK 为 None 时无开销。"""
+    hook = _CRASH_HOOK
+    if hook is not None:
+        hook(name)
 
 ROOM_STATUS_RENTED = "在租"
 ROOM_STATUS_VACANT = "空置"
@@ -263,6 +289,226 @@ def _resolve_db_path(db_path: str | os.PathLike[str] | None = None) -> str:
     return path
 
 
+def _lock_path_for_db(db_path: str | os.PathLike[str] | None = None) -> str:
+    """单实例锁文件与 rent.db 同目录，文件名为 rent.db.lock。"""
+    path = _resolve_db_path(db_path)
+    return os.path.join(os.path.dirname(path), LOCK_FILENAME)
+
+
+def find_recent_backups(
+    db_path: str | os.PathLike[str] | None = None,
+    *,
+    limit: int = 5,
+) -> list[str]:
+    """列出与库同目录、名称含 .bak 的最近备份（按修改时间新→旧）。"""
+    path = _resolve_db_path(db_path)
+    directory = os.path.dirname(path) or "."
+    base = os.path.basename(path)
+    if not os.path.isdir(directory):
+        return []
+    candidates: list[str] = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    for name in names:
+        if ".bak" not in name:
+            continue
+        if not (name == f"{base}.bak" or name.startswith(f"{base}.")):
+            continue
+        full = os.path.join(directory, name)
+        if os.path.isfile(full):
+            candidates.append(full)
+    candidates.sort(key=lambda item: os.path.getmtime(item), reverse=True)
+    if limit <= 0:
+        return candidates
+    return candidates[:limit]
+
+
+def _format_backup_hint(db_path: str) -> str:
+    backups = find_recent_backups(db_path, limit=3)
+    if not backups:
+        return (
+            "未在程序目录找到 .bak 备份。"
+            "若你曾手动复制过 rent.db，请用那份副本替换（先关程序，勿自动覆盖）。"
+        )
+    lines = ["最近备份（请关闭程序后手动复制替换 rent.db，程序不会自动覆盖）："]
+    for item in backups:
+        lines.append(f"  - {os.path.basename(item)}")
+    return "\n".join(lines)
+
+
+def _assert_schema_version_supported(version: int) -> None:
+    """user_version 高于本程序时必须拒绝打开，禁止静默降级或改写。"""
+    if version > _SCHEMA_VERSION:
+        raise SchemaTooNewError(
+            "数据库结构版本过新，当前程序无法安全打开。\n"
+            f"数据库版本：{version}；本程序支持到：{_SCHEMA_VERSION}。\n"
+            "请改用较新版本的「租房管家」打开该库。\n"
+            "若需用本旧版程序：请关闭后手动用升级前的 .bak 替换 rent.db"
+            "（不会自动覆盖原库）。"
+        )
+
+
+def _recover_interrupted_meter_rebuild(conn: sqlite3.Connection) -> None:
+    """迁移中途崩溃后的安全回退/续跑：整理半截的 meter_readings 重建。"""
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )
+    }
+    has_main = "meter_readings" in tables
+    has_temp = "_meter_readings_v4" in tables
+    if has_main and has_temp:
+        # 上一轮在 DROP 前崩溃：丢掉半截临时表，下次重建即可。
+        conn.execute("DROP TABLE IF EXISTS _meter_readings_v4")
+    elif (not has_main) and has_temp:
+        # 上一轮在 DROP 后、RENAME 前崩溃：把临时表扶正，避免库不可用。
+        conn.execute(
+            "ALTER TABLE _meter_readings_v4 RENAME TO meter_readings"
+        )
+
+
+def _quick_check_ok(conn: sqlite3.Connection) -> tuple[bool, str]:
+    """运行 PRAGMA quick_check；返回 (是否通过, 原始结果文本)。"""
+    try:
+        rows = conn.execute("PRAGMA quick_check").fetchall()
+    except sqlite3.Error as exc:
+        return False, str(exc)
+    if not rows:
+        return False, "quick_check 无结果"
+    texts = [str(row[0]) for row in rows]
+    if len(texts) == 1 and texts[0].lower() == "ok":
+        return True, texts[0]
+    return False, "; ".join(texts)
+
+
+def assert_database_integrity(
+    conn: sqlite3.Connection,
+    db_path: str | os.PathLike[str] | None = None,
+) -> None:
+    """启动完整性检查；失败时提示最近 .bak，绝不自动覆盖原库。"""
+    ok, detail = _quick_check_ok(conn)
+    if ok:
+        return
+    path = _resolve_db_path(db_path)
+    raise DatabaseIntegrityError(
+        "数据库完整性检查失败，当前 rent.db 可能已损坏。\n"
+        f"检查结果：{detail}\n"
+        "请勿继续写入。程序不会自动覆盖原库。\n"
+        f"{_format_backup_hint(path)}"
+    )
+
+
+class InstanceLock:
+    """进程级单实例锁（OS 文件锁）。
+
+    崩溃后操作系统会释放锁，因此锁文件残留不会永久挡启动；
+    新进程仍可抢到锁。仅当另一存活实例持有锁时才拒绝启动。
+    """
+
+    def __init__(self, lock_path: str) -> None:
+        self.lock_path = lock_path
+        self._handle: Any = None
+
+    @property
+    def acquired(self) -> bool:
+        return self._handle is not None
+
+    def acquire(self) -> None:
+        if self._handle is not None:
+            return
+        parent = os.path.dirname(self.lock_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        handle = open(self.lock_path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() < 1:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            raise InstanceLockError(
+                "检测到已有「租房管家」正在使用同一目录下的数据。\n"
+                "请先关闭另一个窗口，再重新打开，避免同时改同一份 rent.db。\n"
+                "若确认没有其他窗口在运行（例如上次异常退出），"
+                "直接再试一次即可；锁由系统在进程结束后自动释放，"
+                f"一般无需手动删除 {LOCK_FILENAME}。"
+            ) from exc
+
+        try:
+            handle.seek(0)
+            handle.truncate()
+            handle.write(f"{os.getpid()}\n".encode("ascii", errors="replace"))
+            handle.flush()
+        except OSError:
+            # PID 仅作提示；锁本身已拿到。
+            pass
+        self._handle = handle
+
+    def release(self) -> None:
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            try:
+                os.remove(self.lock_path)
+            except OSError:
+                # Windows 上偶发占用或残留；不影响下次启动（靠 OS 锁判定）。
+                pass
+
+    def __enter__(self) -> "InstanceLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
+def acquire_instance_lock(
+    db_path: str | os.PathLike[str] | None = None,
+) -> InstanceLock:
+    """获取与数据库同目录的单实例锁；失败抛 InstanceLockError。"""
+    lock = InstanceLock(_lock_path_for_db(db_path))
+    lock.acquire()
+    return lock
+
+
 def _ensure_columns(
     conn: sqlite3.Connection,
     table: str,
@@ -341,7 +587,10 @@ def _rebuild_meter_readings_nullable(conn: sqlite3.Connection) -> None:
         FROM meter_readings
         """
     )
+    # 崩溃演练点：复制完成、尚未替换主表。强杀后重启应能安全续跑或靠 .bak 恢复。
+    _crash_point("before_meter_rebuild_swap")
     conn.execute("DROP TABLE meter_readings")
+    _crash_point("after_meter_rebuild_drop")
     conn.execute(
         "ALTER TABLE _meter_readings_v4 RENAME TO meter_readings"
     )
@@ -410,9 +659,16 @@ def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
 
 def _create_schema(conn: sqlite3.Connection) -> None:
     """按需创建/升级数据库结构；用 PRAGMA user_version 记录结构版本。"""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version >= _SCHEMA_VERSION:
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    _assert_schema_version_supported(version)
+    if version == _SCHEMA_VERSION:
         return
+    if version > _SCHEMA_VERSION:
+        # 防御：_assert 已抛错；此处不再改写。
+        return
+
+    _recover_interrupted_meter_rebuild(conn)
+    _crash_point("before_schema_upgrade")
 
     conn.executescript(_SCHEMA_SQL)
 
@@ -437,6 +693,9 @@ def get_connection(
 ) -> Iterator[sqlite3.Connection]:
     """获取一个自动提交 / 回滚的数据库连接上下文。
 
+    写事务使用 ``isolation_level="IMMEDIATE"``（即 BEGIN IMMEDIATE），
+    配合 ``busy_timeout``，降低多连接同时写入时的损坏/交错风险。
+
     一般业务代码不需要直接使用它；需要把多步写操作放进同一事务时可以用::
 
         with get_connection() as conn:
@@ -444,16 +703,18 @@ def get_connection(
             conn.execute(...)
     """
     path = _resolve_db_path(db_path)
-    conn = sqlite3.connect(path)
+    # IMMEDIATE：一有写操作即抢 RESERVED 锁，避免多写者交错半截事务。
+    conn = sqlite3.connect(path, isolation_level="IMMEDIATE")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
     try:
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        _assert_schema_version_supported(version)
         if 0 < version < _SCHEMA_VERSION:
             # 红线：结构升级前先完整备份。backup API 另开源连接读取，
             # 不依赖 shutil，也不在每次普通访问时额外 peek 建连。
-            _backup_db_before_upgrade(path, int(version))
+            _backup_db_before_upgrade(path, version)
         _create_schema(conn)
         yield conn
         conn.commit()
@@ -465,10 +726,22 @@ def get_connection(
 
 
 def init_db(db_path: str | os.PathLike[str] | None = None) -> str:
-    """初始化数据库（不存在则创建文件与表），返回数据库文件绝对路径。"""
-    with get_connection(db_path):
-        pass
-    return _resolve_db_path(db_path)
+    """初始化数据库（不存在则创建；含版本校验与 quick_check），返回绝对路径。"""
+    path = _resolve_db_path(db_path)
+    try:
+        with get_connection(path) as conn:
+            assert_database_integrity(conn, path)
+    except (SchemaTooNewError, DatabaseIntegrityError):
+        raise
+    except sqlite3.Error as exc:
+        # 文件头损坏等会导致无法执行 PRAGMA；同样给出 .bak 指引，不自动覆盖。
+        raise DatabaseIntegrityError(
+            "无法打开或校验数据库，当前 rent.db 可能已损坏。\n"
+            f"错误：{exc}\n"
+            "请勿继续写入。程序不会自动覆盖原库。\n"
+            f"{_format_backup_hint(path)}"
+        ) from exc
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -1460,6 +1733,8 @@ def create_bill_with_optional_reading(
                 hot_water_reading=current_hot_water_reading,
                 conn=conn,
             )
+            # 崩溃演练：抄表已写入事务、账单尚未写入；强杀后应整单回滚。
+            _crash_point("after_meter_before_bill")
         bill_id = add_bill(
             room_id,
             bill_month,
@@ -1486,6 +1761,8 @@ def create_bill_with_optional_reading(
             rent_calc_note=rent_calc_note,
             conn=conn,
         )
+        # 崩溃演练：账单与抄表均在未提交事务中；强杀后不得留下半截数据。
+        _crash_point("after_bill_before_commit")
         return reading_id, bill_id
 
 
@@ -1500,7 +1777,15 @@ def delete_bill(bill_id: int) -> bool:
 def mark_bill_paid(bill_id: int, paid_date: str | None = None) -> bool:
     """把账单标记为已收；paid_date 为空时默认今天。"""
     paid = _norm_date(paid_date, "paid_date", required=True) if paid_date else _today_iso()
-    return update_bill(bill_id, status=BILL_STATUS_PAID, paid_date=paid)
+    bill_id = _norm_id(bill_id, "bill_id")
+    with get_connection() as conn:
+        _crash_point("before_mark_paid_write")
+        cursor = conn.execute(
+            "UPDATE bills SET status = ?, paid_date = ? WHERE id = ?",
+            (BILL_STATUS_PAID, paid, bill_id),
+        )
+        _crash_point("after_mark_paid_before_commit")
+        return cursor.rowcount > 0
 
 
 def mark_bill_unpaid(bill_id: int) -> bool:
@@ -2828,6 +3113,45 @@ def _run_self_test() -> int:
                 and len(get_overdue_bills(today=today)) == 1,
             )
 
+            # 数据安全：启动完整性、版本过新拒绝、单实例锁（崩溃后可再获锁）
+            with get_connection() as conn:
+                assert_database_integrity(conn, DB_PATH)
+            check("启动 quick_check 通过", True)
+
+            future_path = os.path.join(tmp_dir, "future.db")
+            future_conn = sqlite3.connect(future_path)
+            future_conn.executescript(_SCHEMA_SQL)
+            future_conn.execute(
+                f"PRAGMA user_version = {_SCHEMA_VERSION + 1}"
+            )
+            future_conn.commit()
+            future_conn.close()
+            too_new_blocked = False
+            try:
+                init_db(future_path)
+            except SchemaTooNewError:
+                too_new_blocked = True
+            check("拒绝打开过新 user_version 数据库", too_new_blocked)
+            future_version = sqlite3.connect(future_path).execute(
+                "PRAGMA user_version"
+            ).fetchone()[0]
+            check(
+                "过新库未被改写版本号",
+                int(future_version) == _SCHEMA_VERSION + 1,
+            )
+
+            lock = acquire_instance_lock(DB_PATH)
+            second_blocked = False
+            try:
+                acquire_instance_lock(DB_PATH)
+            except InstanceLockError:
+                second_blocked = True
+            check("单实例锁拒绝第二进程", second_blocked)
+            lock.release()
+            lock_again = acquire_instance_lock(DB_PATH)
+            check("释放后可再次获取单实例锁", lock_again.acquired)
+            lock_again.release()
+
             with get_connection() as conn:
                 reading_count = conn.execute(
                     "SELECT COUNT(*) FROM meter_readings"
@@ -2866,12 +3190,20 @@ __all__ = [
     "APP_DIR",
     "DB_FILENAME",
     "DB_PATH",
+    "LOCK_FILENAME",
     "ROOM_STATUS_RENTED",
     "ROOM_STATUS_VACANT",
     "ROOM_STATUSES",
     "BILL_STATUS_UNPAID",
     "BILL_STATUS_PAID",
     "BILL_STATUSES",
+    "SchemaTooNewError",
+    "DatabaseIntegrityError",
+    "InstanceLockError",
+    "InstanceLock",
+    "acquire_instance_lock",
+    "find_recent_backups",
+    "assert_database_integrity",
     "get_connection",
     "init_db",
     "add_room",
