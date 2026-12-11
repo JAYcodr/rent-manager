@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import sqlite3
 import tempfile
 import traceback
 import unittest
+from decimal import Decimal
 
 import database as db
 import notifier
@@ -377,6 +379,147 @@ class BillingSafetyTests(unittest.TestCase):
         self.assertEqual(bill.get("rent_start_date"), "")
         room = db.get_room(1) or {}
         self.assertAlmostEqual(room["monthly_rent"], 1500.0, places=2)
+
+    def test_decimal_money_rounding_half_up(self) -> None:
+        """舍入规则：ROUND_HALF_UP 到分（不是银行家舍入）。"""
+        self.assertEqual(db.quantize_money("0.005"), Decimal("0.01"))
+        self.assertEqual(db.quantize_money(0.005), Decimal("0.01"))
+        self.assertEqual(db.quantize_money("1.234"), Decimal("1.23"))
+        self.assertEqual(db.quantize_money("1.235"), Decimal("1.24"))
+        self.assertEqual(db.money_float(0), 0.0)
+        self.assertEqual(db.format_money(0), "¥0.00")
+
+    def test_utility_fee_edge_prices_and_usage(self) -> None:
+        """水电费：0 元、极小单价、大用量、多位小数单价。"""
+        self.assertEqual(db.calc_utility_fee(0, 5), 0.0)
+        self.assertEqual(db.calc_utility_fee(100, 0), 0.0)
+        # 0.001 元/吨 × 3 吨 → 0.003 → 四舍五入到 0.00
+        self.assertEqual(db.calc_utility_fee(3, "0.001"), 0.0)
+        # 0.005 × 2 = 0.01（临界半入）；不可先把单价进成 0.01 再乘
+        self.assertEqual(db.calc_utility_fee(2, "0.005"), 0.01)
+        # 0.333 × 3 = 0.999 → 1.00
+        self.assertEqual(db.calc_utility_fee(3, "0.333"), 1.0)
+        # 多位小数单价：1.2345 × 10 = 12.345 → 12.35
+        self.assertEqual(db.calc_utility_fee(10, "1.2345"), 12.35)
+        # 大用量
+        self.assertEqual(db.calc_utility_fee(100000, "1.23"), 123000.0)
+
+    def test_sum_money_no_float_drift(self) -> None:
+        """汇总累加 1000 次无 float 漂移。"""
+        self.assertAlmostEqual(db.sum_money([0.1] * 1000), 100.0, places=2)
+        self.assertAlmostEqual(db.sum_money([0.01] * 1000), 10.0, places=2)
+        # 账单合计与通知/显示同源
+        total = db._bill_total(1000, 0.1, 0.1, 0.1, hot_water_fee=0.1)
+        self.assertAlmostEqual(total, 1000.4, places=2)
+        self.assertEqual(db.format_money(total), "¥1,000.40")
+        self.assertEqual(notifier._money_text(total), "¥1,000.40")
+
+    def test_legacy_real_amounts_survive_reread(self) -> None:
+        """旧库 REAL 金额读入后经 Decimal 转换，迁移前后到分一致。"""
+        path = db.DB_PATH
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO rooms (
+                    room_no, tenant_name, monthly_rent, water_price,
+                    electric_price, fixed_fee, status
+                ) VALUES ('DEC-1', '旧客', 1500.5, 5.55, 1.2, 50.05, '在租')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO bills (
+                    room_id, bill_month, rent_amount, water_fee,
+                    electric_fee, other_fee, total_amount, due_date, status
+                ) VALUES (1, '2026-03', 1500.5, 25.55, 40.2, 50.05, 1616.3,
+                          '2026-03-05', '未收')
+                """
+            )
+            conn.commit()
+            before = conn.execute(
+                "SELECT monthly_rent, water_price, fixed_fee FROM rooms "
+                "WHERE room_no = 'DEC-1'"
+            ).fetchone()
+            before_bill = conn.execute(
+                "SELECT rent_amount, water_fee, electric_fee, other_fee, "
+                "total_amount FROM bills WHERE bill_month = '2026-03'"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        # 经 API 读出后 money_float / quantize 到分应与写入值一致
+        room = db.get_room_by_no("DEC-1") or {}
+        bill = db.get_bill_by_month(int(room["id"]), "2026-03") or {}
+
+        self.assertAlmostEqual(before[0], 1500.5, places=2)
+        self.assertAlmostEqual(
+            db.money_float(room["monthly_rent"]), 1500.5, places=2
+        )
+        self.assertAlmostEqual(
+            db.money_float(room["water_price"]), 5.55, places=2
+        )
+        self.assertAlmostEqual(
+            db.money_float(before_bill[4]), 1616.3, places=2
+        )
+        self.assertAlmostEqual(
+            db.money_float(bill.get("total_amount")), 1616.3, places=2
+        )
+        # 重新计算合计不得改变已存总额的分位
+        recomputed = db._bill_total(
+            bill["rent_amount"],
+            bill["water_fee"],
+            bill["electric_fee"],
+            bill["other_fee"],
+            bill.get("hot_water_fee") or 0,
+        )
+        self.assertAlmostEqual(recomputed, 1616.3, places=2)
+
+    def test_billing_path_uses_decimal_fees(self) -> None:
+        """出账路径：单价×用量入库金额与 Decimal 计算结果一致。"""
+        room_id = db.add_room(
+            "DEC-FEE",
+            monthly_rent=1000,
+            water_price="0.333",
+            electric_price="1.235",
+            hot_water_price="0.005",
+            fixed_fee=0,
+        )
+        db.add_meter_reading(
+            room_id,
+            "2026-12-01",
+            water_reading=10,
+            electric_reading=100,
+            hot_water_reading=1,
+        )
+        # add_room 会把单价规范到分：0.333→0.33，1.235→1.24，0.005→0.01
+        room = db.get_room(room_id) or {}
+        water_fee = db.calc_utility_fee(3, room["water_price"])
+        electric_fee = db.calc_utility_fee(10, room["electric_price"])
+        hot_fee = db.calc_utility_fee(2, room["hot_water_price"])
+        self.assertEqual(water_fee, 0.99)  # 0.33 × 3
+        self.assertEqual(electric_fee, 12.40)  # 1.24 × 10
+        self.assertEqual(hot_fee, 0.02)  # 0.01 × 2
+        bill_id = db.add_bill(
+            room_id,
+            "2026-12",
+            rent_amount=1000,
+            water_usage=3,
+            water_fee=water_fee,
+            electric_usage=10,
+            electric_fee=electric_fee,
+            hot_water_usage=2,
+            hot_water_fee=hot_fee,
+            other_fee=0,
+            due_date="2026-12-15",
+            rent_start_date="2026-12-15",
+            rent_end_date="2027-01-14",
+        )
+        bill = db.get_bill(bill_id) or {}
+        self.assertAlmostEqual(bill["water_fee"], 0.99, places=2)
+        self.assertAlmostEqual(bill["electric_fee"], 12.40, places=2)
+        self.assertAlmostEqual(bill["hot_water_fee"], 0.02, places=2)
+        self.assertAlmostEqual(bill["total_amount"], 1013.41, places=2)
 
 
 def main() -> int:

@@ -125,13 +125,8 @@ def _save_ui_prefs(prefs: dict[str, Any]) -> None:
 
 
 def money_text(value: Any) -> str:
-    try:
-        amount = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return "—"
-    if not math.isfinite(amount):
-        return "—"
-    return f"¥{amount:,.2f}"
+    """金额显示统一走 database.format_money（Decimal + ROUND_HALF_UP）。"""
+    return db.format_money(value)
 
 
 def date_text(value: Any) -> str:
@@ -890,14 +885,16 @@ class RoomDialog(tk.Toplevel):
                 raise ValueError(f"请填写{label}")
             return 0.0
         try:
-            value = float(raw)
-        except (ValueError, OverflowError):
-            raise ValueError(f"{label}必须是数字，收到：{raw}") from None
-        if not math.isfinite(value):
-            raise ValueError(f"{label}必须是有限数字")
-        if value < 0:
-            raise ValueError(f"{label}不能为负数")
-        return round(value, 2)
+            return db._norm_money(raw, label)
+        except ValueError as exc:
+            message = str(exc)
+            if "必须是数字" in message:
+                raise ValueError(f"{label}必须是数字，收到：{raw}") from None
+            if "有限数字" in message:
+                raise ValueError(f"{label}必须是有限数字") from None
+            if "不能为负数" in message:
+                raise ValueError(f"{label}不能为负数") from None
+            raise ValueError(message) from None
 
     def _read_date(self, key: str, label: str) -> str:
         raw = self.vars[key].get().strip()
@@ -2574,12 +2571,9 @@ class BillingPage(ttk.Frame):
         if not raw:
             raise ValueError(f"请填写{label}。")
         try:
-            value = float(raw)
-        except (ValueError, OverflowError):
-            raise ValueError(f"{label}必须是数字。") from None
-        if not math.isfinite(value) or value < 0:
-            raise ValueError(f"{label}必须是非负数字。")
-        return round(value, 2)
+            return db._norm_money(raw, label)
+        except ValueError:
+            raise ValueError(f"{label}必须是非负数字。") from None
 
     def _parse_optional_reading(
         self, variable: tk.StringVar, label: str
@@ -2593,12 +2587,12 @@ class BillingPage(ttk.Frame):
         if not raw:
             return 0.0
         try:
-            value = float(raw)
-        except (ValueError, OverflowError):
-            raise ValueError("其他临时费用必须是数字。") from None
-        if not math.isfinite(value) or value < 0:
-            raise ValueError("其他临时费用必须是非负数字。")
-        return round(value, 2)
+            return db._norm_money(raw, "其他临时费用")
+        except ValueError as exc:
+            message = str(exc)
+            if "必须是数字" in message:
+                raise ValueError("其他临时费用必须是数字。") from None
+            raise ValueError("其他临时费用必须是非负数字。") from None
 
     def _parse_bill_month(self) -> str:
         raw = self.bill_month_var.get().strip()
@@ -2658,13 +2652,21 @@ class BillingPage(ttk.Frame):
         self._update_info(room, utilities)
 
         try:
-            monthly_rent = round(float(room.get("monthly_rent") or 0), 2)
-            water_price = float(room.get("water_price") or 0)
-            electric_price = float(room.get("electric_price") or 0)
-            hot_water_price = round(
-                float(room.get("hot_water_price") or 0), 2
+            monthly_rent = db.money_float(
+                room.get("monthly_rent") or 0, "monthly_rent"
             )
-            fixed_fee = round(float(room.get("fixed_fee") or 0), 2)
+            water_price = db.money_float(
+                room.get("water_price") or 0, "water_price"
+            )
+            electric_price = db.money_float(
+                room.get("electric_price") or 0, "electric_price"
+            )
+            hot_water_price = db.money_float(
+                room.get("hot_water_price") or 0, "hot_water_price"
+            )
+            fixed_fee = db.money_float(
+                room.get("fixed_fee") or 0, "fixed_fee"
+            )
         except (TypeError, ValueError, OverflowError):
             raise ValueError(
                 "房源费用资料异常，请检查月租金、水/电/热水单价。"
@@ -2701,7 +2703,7 @@ class BillingPage(ttk.Frame):
             if value is None:
                 return None
             try:
-                return float(value)
+                return db.money_float(value, "上期抄表读数")
             except (TypeError, ValueError, OverflowError):
                 raise ValueError(
                     "上期抄表读数异常，请检查该房间的抄表记录。"
@@ -2738,8 +2740,13 @@ class BillingPage(ttk.Frame):
                     f"上期底数 {qty_text(previous)}。"
                 )
                 return previous, current, 0.0, 0.0
-            usage = round(current - previous, 2)
-            fee = round(usage * price, 2)
+            # 用量与费用均走 Decimal：用量先量化到分位精度，再 × 单价四舍五入到分。
+            usage = db.money_float(
+                db.to_decimal(current, label)
+                - db.to_decimal(previous, label),
+                f"{label}用量",
+            )
+            fee = db.calc_utility_fee(usage, price)
             return previous, current, usage, fee
 
         (
@@ -2792,15 +2799,18 @@ class BillingPage(ttk.Frame):
         except ValueError as exc:
             raise ValueError(f"租金结算周期有误：{exc}") from None
 
-        rent_amount = float(rent_data["rent_amount"])
-        other_fee = round(fixed_fee + extra_fee, 2)
-        total = round(
-            rent_amount
-            + water_fee
-            + electric_fee
-            + hot_water_fee
-            + other_fee,
-            2,
+        rent_amount = db.money_float(
+            rent_data["rent_amount"], "rent_amount"
+        )
+        other_fee = db.sum_money(
+            (fixed_fee, extra_fee), field="other_fee"
+        )
+        total = db._bill_total(
+            rent_amount,
+            water_fee,
+            electric_fee,
+            other_fee,
+            hot_water_fee,
         )
         if not all(
             math.isfinite(number)
@@ -3106,17 +3116,14 @@ class BillingPage(ttk.Frame):
         self.bill_status_by_id.clear()
 
         unpaid_count = 0
-        total_amount = 0.0
+        amount_parts: list[Any] = []
         for row_idx, bill in enumerate(bills):
             bill_id = int(bill["id"])
             status_text = str(bill.get("status") or "")
             self.bill_status_by_id[bill_id] = status_text
             if status_text == db.BILL_STATUS_UNPAID:
                 unpaid_count += 1
-            try:
-                total_amount += float(bill.get("total_amount") or 0)
-            except (TypeError, ValueError, OverflowError):
-                pass
+            amount_parts.append(bill.get("total_amount") or 0)
             if status_text == db.BILL_STATUS_UNPAID:
                 row_tag = "unpaid"
             else:
@@ -3139,6 +3146,13 @@ class BillingPage(ttk.Frame):
                 ),
                 tags=(row_tag,),
             )
+
+        try:
+            total_amount = db.sum_money(
+                amount_parts, field="total_amount"
+            )
+        except ValueError:
+            total_amount = 0.0
 
         self.bill_footer_var.set(
             f"当前显示 {len(bills)} 条 · 未收 {unpaid_count} 条 · "

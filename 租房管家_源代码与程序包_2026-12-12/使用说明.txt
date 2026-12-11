@@ -33,6 +33,7 @@
   main.py
   exporter.py
   notifier.py
+  test_billing_safety.py
   README.txt
   build_exe.bat
   notify_config.json
@@ -40,6 +41,11 @@
 源代码不含 rent.db，避免误覆盖家里已有的租房数据。
 运行源码需要 Python 3.10 或更高版本，无第三方依赖：
   python main.py
+
+金额计算统一用 Decimal，四舍五入到分（ROUND_HALF_UP，不是银行家舍入），
+界面、数据库写入、汇总与通知邮件保持一致。详细规则见源代码 README.txt
+「金额计算与舍入规则」。数据库仍用 REAL 存金额，升级不改写旧金额；
+回退请用升级前自动生成的 .bak 替换 rent.db。
 
 四、打包说明
 ------------

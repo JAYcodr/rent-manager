@@ -245,13 +245,8 @@ def validate_config(
 
 
 def _money_text(value: Any) -> str:
-    try:
-        amount = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return "—"
-    if not (amount == amount and abs(amount) != float("inf")):
-        return "—"
-    return f"¥{amount:,.2f}"
+    """通知邮件金额与界面一致：Decimal 四舍五入到分后再格式化。"""
+    return db.format_money(value)
 
 
 def _date_text(value: Any) -> str:
