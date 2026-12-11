@@ -46,3 +46,30 @@
 最终发布只提供文件夹版，不再提供单文件 exe。
 运行程序时需要整个“租房管家_文件夹版”文件夹；
 压缩包只是便于传输，使用前必须解压。
+
+五、开发 / 测试 / 发版流程
+--------------------------
+源代码目录（本包「源代码」文件夹）无第三方运行时依赖。
+
+【本地自检】在「源代码」目录执行：
+  python database.py
+  python test_billing_safety.py
+  python test_upgrade_restore_drill.py
+
+【持续集成】仓库已配置 GitHub Actions：
+  - 每次 push / PR：ubuntu-latest 与 windows-latest，
+    Python 3.10 与最新稳定版，跑上述三项测试；
+    Linux 上对可能依赖界面的步骤使用 xvfb。
+  - 发版标签（v*）或手动 workflow_dispatch：
+    在 windows-latest 按 build_exe.bat 同等方式打文件夹版，
+    检查 exe / _internal 存在与体积后上传 artifact。
+  CI 打包产物不能替代真机验收。
+
+【发版前 Windows 真机验收清单】（必须在真实 Windows 上点一遍）
+  1. 选房
+  2. 改月份（确认应交日/结算周期随之变化）
+  3. 预览账单
+  4. 生成账单
+  5. 标记已收
+  6. 看首页提醒（逾期 / 即将到期未收）
+  7. 备份与恢复（关程序 → 复制备份 rent.db → 再打开核对）

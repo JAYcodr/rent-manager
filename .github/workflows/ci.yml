@@ -1,0 +1,84 @@
+# 每次 PR / push：双系统 × Python 3.10 + 最新稳定版，跑数据库自检与红线测试。
+# 不改业务代码；工作目录为交付包内「源代码」。
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    # Windows 上 Python 3.10 默认控制台常为 cp1252，自检 print 中文会 UnicodeEncodeError；
+    # 强制 UTF-8 模式（3.7+），与本机 chcp 65001 / 较新 Python 行为对齐。不改业务代码。
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.x"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Linux tkinter + xvfb
+        if: runner.os == 'Linux'
+        run: |
+          # ubuntu-latest 偶发 Microsoft 源 403，导致 apt-get update 整体失败；
+          # 禁掉第三方源后再更新，避免与业务无关的 flaky 红灯。
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/azure-cli.list \
+            /etc/apt/sources.list.d/msprod.list || true
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \( -iname '*microsoft*' -o -iname '*azure*' -o -iname '*msprod*' \) -delete || true
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb libtk8.6
+
+      - name: Show Python
+        shell: bash
+        run: |
+          python --version
+          python -c "import sys; print(sys.executable); print('utf8_mode', getattr(sys.flags, 'utf8_mode', None))"
+
+      - name: Run database self-check
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python database.py
+          else
+            python database.py
+          fi
+
+      - name: Run billing safety tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_billing_safety.py
+          else
+            python test_billing_safety.py
+          fi
+
+      - name: Run upgrade/restore drill
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_upgrade_restore_drill.py
+          else
+            python test_upgrade_restore_drill.py
+          fi
