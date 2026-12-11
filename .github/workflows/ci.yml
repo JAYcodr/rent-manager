@@ -15,6 +15,11 @@ jobs:
   tests:
     name: tests (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    # Windows 上 Python 3.10 默认控制台常为 cp1252，自检 print 中文会 UnicodeEncodeError；
+    # 强制 UTF-8 模式（3.7+），与本机 chcp 65001 / 较新 Python 行为对齐。不改业务代码。
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     defaults:
       run:
         working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
@@ -36,6 +41,12 @@ jobs:
       - name: Install Linux tkinter + xvfb
         if: runner.os == 'Linux'
         run: |
+          # ubuntu-latest 偶发 Microsoft 源 403，导致 apt-get update 整体失败；
+          # 禁掉第三方源后再更新，避免与业务无关的 flaky 红灯。
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/azure-cli.list \
+            /etc/apt/sources.list.d/msprod.list || true
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \( -iname '*microsoft*' -o -iname '*azure*' -o -iname '*msprod*' \) -delete || true
           sudo apt-get update
           sudo apt-get install -y python3-tk xvfb libtk8.6
 
@@ -43,7 +54,7 @@ jobs:
         shell: bash
         run: |
           python --version
-          python -c "import sys; print(sys.executable)"
+          python -c "import sys; print(sys.executable); print('utf8_mode', getattr(sys.flags, 'utf8_mode', None))"
 
       - name: Run database self-check
         shell: bash
