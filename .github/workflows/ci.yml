@@ -163,12 +163,13 @@ jobs:
           xref=$(find build -name 'xref-*.html' | head -n 1)
           toc=$(find build -name 'Analysis-*.toc' | head -n 1)
           echo "xref=$xref toc=$toc"
-          (test -n "$xref" && grep -q rentmgr "$xref") \
-            || (test -n "$toc" && grep -q rentmgr "$toc") \
-            || (python - <<'PY'
-          from PyInstaller.utils.hooks import collect_submodules
-          mods = collect_submodules("rentmgr")
-          print("collect_submodules", mods)
-          assert any(m.startswith("rentmgr") for m in mods), mods
-          PY
-          )
+          if [ -n "$xref" ] && grep -q rentmgr "$xref"; then
+            echo "rentmgr found in xref"
+          elif [ -n "$toc" ] && grep -q rentmgr "$toc"; then
+            echo "rentmgr found in Analysis toc"
+          else
+            echo "rentmgr missing from PyInstaller analysis" >&2
+            ls -la build || true
+            exit 1
+          fi
+          python -c "from PyInstaller.utils.hooks import collect_submodules; m=collect_submodules('rentmgr'); print(m); assert m"
