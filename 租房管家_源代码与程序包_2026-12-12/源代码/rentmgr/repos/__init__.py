@@ -1,0 +1,1 @@
+"""rentmgr.repos — 房源 / 抄表 / 账单 / 预警的 SQLite 仓储实现。"""
