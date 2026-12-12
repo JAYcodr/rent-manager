@@ -188,7 +188,8 @@ jobs:
       - name: Import rentmgr facade smoke
         shell: bash
         run: |
-          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 11; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
+          # schema 版本会随迁移递增，这里只断言「可导入且版本号有效」，避免每次升级都改 CI。
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION >= 12; print('rentmgr OK v%d' % database._SCHEMA_VERSION, database.DB_FILENAME, database.preferred_db_path())"
 
   # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
   pyinstaller-smoke:
