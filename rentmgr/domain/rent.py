@@ -157,3 +157,28 @@ def calculate_period_rent(
         "calc_note": calc_note,
     }
 
+
+def add_months(value: dt.date, months: int) -> dt.date:
+    """按原日期的日号顺延 months 个月；目标月没有这一天就取月末。
+
+    日号始终取最初那天，不把中途被缩短的日期继续往后传。
+    例如 2026-01-31 加 1 个月是 2026-02-28，加 3 个月是 2026-04-30。
+    加 1 个月时与原来的下月同一天规则相同。
+    """
+    if not isinstance(value, dt.date):
+        raise ValueError("日期无效，无法顺延。")
+    try:
+        steps = int(months)
+    except (TypeError, ValueError):
+        raise ValueError("顺延月数无效。") from None
+    if steps < 1:
+        raise ValueError("顺延月数必须大于 0。")
+    try:
+        month_index = value.year * 12 + (value.month - 1) + steps
+        year, month_zero_based = divmod(month_index, 12)
+        month = month_zero_based + 1
+        day = min(value.day, calendar.monthrange(year, month)[1])
+        return dt.date(year, month, day)
+    except (ValueError, OverflowError):
+        raise ValueError("日期超出可处理范围，无法顺延。") from None
+

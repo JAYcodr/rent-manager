@@ -1,0 +1,880 @@
+"""pywebview 前端桥接 API。
+
+所有方法返回统一结构：
+    {"ok": True, "data": ...}
+或
+    {"ok": False, "error": "中文错误提示"}
+
+不依赖 tkinter，可直接被 pywebview js_api 调用，也可在单元测试中直接调用。
+"""
+
+from __future__ import annotations
+
+import base64
+import calendar
+import datetime as dt
+import functools
+import os
+import platform
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+import database as db
+import exporter
+from rentmgr.db.connection_paths import preferred_db_path
+from rentmgr.domain.constants import (
+    BILL_STATUS_PAID,
+    ROOM_STATUS_RENTED,
+    ROOM_STATUS_VACANT,
+)
+from rentmgr.domain.money import money_float, sum_money
+from rentmgr.domain.rent import add_months, default_rent_period_for_pay_day
+from rentmgr.repos.bills import get_bill, get_bill_by_month, list_bills
+from rentmgr.repos.ledger import add_expense, delete_expense, list_expenses
+from rentmgr.repos.meters import get_latest_utility_readings, list_meter_readings
+from rentmgr.repos.reminders import get_expiring_contracts
+from rentmgr.repos.rooms import (
+    add_room,
+    get_room,
+    list_rooms,
+    pay_cycle_months,
+    room_history_counts,
+    update_room,
+)
+from rentmgr.services.billing import create_bill_with_optional_reading
+from rentmgr.services.checkout import (
+    batch_create_bills,
+    checkout_room,
+    move_in_tenant,
+    preview_checkout,
+)
+from rentmgr.services.payments import (
+    bill_outstanding,
+    clear_pay_advance,
+    mark_bill_unpaid,
+    record_bill_payment,
+    remember_pay_advance,
+    waive_bill_amount,
+)
+from rentmgr.services.receipts import (
+    load_receipt_prefs,
+    qr_image_path,
+    save_payee_name,
+    stamp_image_path,
+)
+from rentmgr.services.renewal import renew_room
+from rentmgr.services.safety import (
+    export_database_backup,
+    restore_database_from_backup,
+)
+from rentmgr.services.stats import year_summary
+from rentmgr.ui.theme import _load_ui_prefs, _save_ui_prefs
+
+_CYCLE_LABELS = {
+    1: "月付",
+    2: "两月付",
+    3: "季付",
+    6: "半年付",
+    12: "年付",
+}
+
+
+def _api_action(fn: Callable[..., Any]) -> Callable[..., dict[str, Any]]:
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            data = fn(*args, **kwargs)
+            return {"ok": True, "data": data}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc) or "操作失败"}
+
+    return wrapper
+
+
+def _cycle_label(months: int) -> str:
+    return _CYCLE_LABELS.get(int(months or 1), f"{int(months)}个月付")
+
+
+def _today_iso() -> str:
+    return dt.date.today().isoformat()
+
+
+def _current_month() -> str:
+    return dt.date.today().strftime("%Y-%m")
+
+
+def _chinese_today(today: dt.date | None = None) -> str:
+    d = today or dt.date.today()
+    return f"{d.year}年{d.month}月{d.day}日"
+
+
+def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    idx = year * 12 + (month - 1) + delta
+    y, m0 = divmod(idx, 12)
+    return y, m0 + 1
+
+
+def _enrich_room(
+    room: dict[str, Any],
+    *,
+    month: str,
+    unpaid_by_room: dict[int, float],
+    billed_room_ids: set[int],
+    today_date: dt.date,
+) -> dict[str, Any]:
+    rid = int(room["id"])
+    readings = get_latest_utility_readings(rid)
+    cycle_m = pay_cycle_months(room)
+    next_pay = str(room.get("next_pay_date") or "").strip()
+    end_date = str(room.get("end_date") or "").strip()
+    pay_day = 1
+    days_to_bill: int | None = None
+    if next_pay:
+        try:
+            np_date = dt.date.fromisoformat(next_pay)
+            pay_day = np_date.day
+            days_to_bill = (np_date - today_date).days
+        except ValueError:
+            pass
+    expiring_days: int | None = None
+    if end_date:
+        try:
+            ed_date = dt.date.fromisoformat(end_date)
+            expiring_days = (ed_date - today_date).days
+        except ValueError:
+            pass
+    return {
+        **room,
+        "pay_cycle_months": cycle_m,
+        "pay_cycle_label": _cycle_label(cycle_m),
+        "pay_day": pay_day,
+        "days_to_bill": days_to_bill,
+        "expiring_days": expiring_days,
+        "unpaid": round(unpaid_by_room.get(rid, 0.0), 2),
+        "billed_this_month": rid in billed_room_ids,
+        "cold_reading": readings.get("water_reading"),
+        "hot_reading": readings.get("hot_water_reading"),
+        "elec_reading": readings.get("electric_reading"),
+        "reading_date": readings.get("record_date") or "",
+    }
+
+
+def _enrich_bill(
+    bill: dict[str, Any],
+    rooms_by_id: dict[int, dict[str, Any]],
+    today_date: dt.date,
+) -> dict[str, Any]:
+    rid = int(bill["room_id"])
+    room = rooms_by_id.get(rid, {})
+    rem = bill_outstanding(bill)
+    due = str(bill.get("due_date") or "").strip()
+    overdue_days = 0
+    due_in_days: int | None = None
+    if due and rem > 0:
+        try:
+            due_d = dt.date.fromisoformat(due)
+            diff = (due_d - today_date).days
+            if diff < 0:
+                overdue_days = -diff
+            else:
+                due_in_days = diff
+        except ValueError:
+            pass
+    tenant = str(bill.get("tenant_name") or "").strip() or str(
+        room.get("tenant_name") or ""
+    )
+    return {
+        **bill,
+        "room_no": str(room.get("room_no") or ""),
+        "tenant_display": tenant,
+        "outstanding": rem,
+        "overdue_days": overdue_days,
+        "due_in_days": due_in_days,
+    }
+
+
+def _image_file_to_data_uri(path_str: str) -> str:
+    if not path_str or not os.path.isfile(path_str):
+        return ""
+    ext = Path(path_str).suffix.lower().lstrip(".") or "png"
+    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+    with open(path_str, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+class RentManagerApi:
+    """暴露给 pywebview 前端的 Python API 对象。"""
+
+    def __init__(self) -> None:
+        self._window: Any = None
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    # ── 1. 首页与全局状态 ──────────────────────────────────────
+    @_api_action
+    def get_dashboard(self, month: str | None = None) -> dict[str, Any]:
+        target_month = (month or _current_month()).strip()
+        today_date = dt.date.today()
+
+        rooms = list_rooms()
+        bills = list_bills()
+        rooms_by_id = {int(r["id"]): r for r in rooms}
+
+        unpaid_by_room: dict[int, float] = {}
+        billed_room_ids: set[int] = set()
+        for b in bills:
+            rid = int(b["room_id"])
+            rem = bill_outstanding(b)
+            if rem > 0:
+                unpaid_by_room[rid] = unpaid_by_room.get(rid, 0.0) + rem
+            if str(b.get("bill_month") or "") == target_month:
+                billed_room_ids.add(rid)
+
+        enriched_rooms = [
+            _enrich_room(
+                r,
+                month=target_month,
+                unpaid_by_room=unpaid_by_room,
+                billed_room_ids=billed_room_ids,
+                today_date=today_date,
+            )
+            for r in rooms
+        ]
+        enriched_bills = [_enrich_bill(b, rooms_by_id, today_date) for b in bills]
+
+        unpaid_bills = [b for b in enriched_bills if b["outstanding"] > 0]
+        unpaid_bills.sort(
+            key=lambda b: (-b["overdue_days"], b.get("due_date") or "9999-99-99", b["room_no"])
+        )
+
+        need_bill_rooms = [
+            r
+            for r in enriched_rooms
+            if r.get("status") == ROOM_STATUS_RENTED and not r["billed_this_month"]
+        ]
+        expiring_raw = get_expiring_contracts(days=30, today=today_date)
+        expiring_ids = {int(x["id"]) for x in expiring_raw}
+        expiring_rooms = [r for r in enriched_rooms if int(r["id"]) in expiring_ids]
+
+        month_paid_parts = [
+            float(b.get("paid_amount") or 0)
+            for b in bills
+            if (
+                str(b.get("paid_date") or "").startswith(target_month)
+                or (
+                    not str(b.get("paid_date") or "").strip()
+                    and str(b.get("bill_month") or "") == target_month
+                )
+            )
+            and float(b.get("paid_amount") or 0) > 0
+        ]
+        paid_now = money_float(sum_money(month_paid_parts, field="paid_now"))
+        unpaid_amt = money_float(
+            sum_money([b["outstanding"] for b in unpaid_bills], field="unpaid_amt")
+        )
+        total_expected = money_float(sum_money([paid_now, unpaid_amt], field="expected"))
+        rate = round((paid_now / total_expected) * 100) if total_expected > 0 else 100
+
+        occ_count = sum(1 for r in enriched_rooms if r.get("status") == ROOM_STATUS_RENTED)
+        vac_count = len(enriched_rooms) - occ_count
+
+        return {
+            "today": today_date.isoformat(),
+            "today_chinese": _chinese_today(today_date),
+            "current_month": target_month,
+            "kpis": {
+                "paid_this_month": paid_now,
+                "unpaid_amount": unpaid_amt,
+                "unpaid_count": len(unpaid_bills),
+                "collection_rate": rate,
+                "occupied_count": occ_count,
+                "vacant_count": vac_count,
+                "total_rooms": len(enriched_rooms),
+            },
+            "unpaid_bills": unpaid_bills,
+            "need_bill_rooms": need_bill_rooms,
+            "expiring_rooms": expiring_rooms,
+            "todo_total": len(unpaid_bills) + len(need_bill_rooms) + len(expiring_rooms),
+        }
+
+    # ── 2. 房间管理 ────────────────────────────────────────────
+    @_api_action
+    def list_rooms(self, month: str | None = None) -> list[dict[str, Any]]:
+        target_month = (month or _current_month()).strip()
+        today_date = dt.date.today()
+        rooms = list_rooms()
+        bills = list_bills()
+        unpaid_by_room: dict[int, float] = {}
+        billed_room_ids: set[int] = set()
+        for b in bills:
+            rid = int(b["room_id"])
+            rem = bill_outstanding(b)
+            if rem > 0:
+                unpaid_by_room[rid] = unpaid_by_room.get(rid, 0.0) + rem
+            if str(b.get("bill_month") or "") == target_month:
+                billed_room_ids.add(rid)
+        return [
+            _enrich_room(
+                r,
+                month=target_month,
+                unpaid_by_room=unpaid_by_room,
+                billed_room_ids=billed_room_ids,
+                today_date=today_date,
+            )
+            for r in rooms
+        ]
+
+    @_api_action
+    def get_room_detail(self, room_id: int) -> dict[str, Any]:
+        rid = int(room_id)
+        room = get_room(rid)
+        if room is None:
+            raise ValueError("房间不存在")
+        today_date = dt.date.today()
+        target_month = _current_month()
+        bills = list_bills(room_id=rid)
+        unpaid_total = sum(bill_outstanding(b) for b in bills)
+        billed_this_month = any(str(b.get("bill_month") or "") == target_month for b in bills)
+        enriched = _enrich_room(
+            room,
+            month=target_month,
+            unpaid_by_room={rid: unpaid_total},
+            billed_room_ids={rid} if billed_this_month else set(),
+            today_date=today_date,
+        )
+        rooms_by_id = {rid: room}
+        enriched_bills = [_enrich_bill(b, rooms_by_id, today_date) for b in bills]
+        meters = list_meter_readings(rid, limit=20)
+        counts = room_history_counts(rid)
+        return {
+            "room": enriched,
+            "bills": enriched_bills,
+            "meters": meters,
+            "history_counts": counts,
+        }
+
+    @_api_action
+    def create_room(self, payload: dict[str, Any]) -> dict[str, Any]:
+        status = str(payload.get("status") or ROOM_STATUS_RENTED).strip()
+        if status not in (ROOM_STATUS_RENTED, ROOM_STATUS_VACANT):
+            status = ROOM_STATUS_RENTED
+        rid = add_room(
+            room_no=str(payload.get("room_no") or "").strip(),
+            tenant_name=str(payload.get("tenant_name") or "").strip(),
+            phone=str(payload.get("phone") or "").strip(),
+            monthly_rent=float(payload.get("monthly_rent") or 0),
+            deposit=float(payload.get("deposit") or 0),
+            water_price=float(payload.get("water_price") or 4.5),
+            electric_price=float(payload.get("electric_price") or 0.85),
+            hot_water_price=float(payload.get("hot_water_price") or 22.0),
+            fixed_fee=float(payload.get("fixed_fee") or 0),
+            start_date=str(payload.get("start_date") or "").strip(),
+            end_date=str(payload.get("end_date") or "").strip(),
+            next_pay_date=str(payload.get("next_pay_date") or "").strip(),
+            status=status,
+            notes=str(payload.get("notes") or "").strip(),
+            fixed_fee_note=str(payload.get("fixed_fee_note") or "").strip(),
+            pay_cycle=int(payload.get("pay_cycle") or 1),
+        )
+        return get_room(rid) or {"id": rid}
+
+    @_api_action
+    def update_room_info(self, room_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        rid = int(room_id)
+        allowed = (
+            "room_no",
+            "tenant_name",
+            "phone",
+            "monthly_rent",
+            "deposit",
+            "water_price",
+            "electric_price",
+            "hot_water_price",
+            "fixed_fee",
+            "start_date",
+            "end_date",
+            "next_pay_date",
+            "status",
+            "notes",
+            "fixed_fee_note",
+            "pay_cycle",
+        )
+        fields = {k: payload[k] for k in allowed if k in payload}
+        update_room(rid, **fields)
+        return get_room(rid) or {"id": rid}
+
+    @_api_action
+    def move_in_tenant(self, room_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        return move_in_tenant(
+            int(room_id),
+            tenant_name=str(payload.get("tenant_name") or "").strip(),
+            phone=str(payload.get("phone") or "").strip(),
+            monthly_rent=payload.get("monthly_rent", 0),
+            deposit=payload.get("deposit", 0),
+            start_date=str(payload.get("start_date") or _today_iso()).strip(),
+            end_date=str(payload.get("end_date") or "").strip(),
+            next_pay_date=str(payload.get("next_pay_date") or "").strip(),
+            water=payload.get("water"),
+            electric=payload.get("electric"),
+            hot_water=payload.get("hot_water"),
+        )
+
+    @_api_action
+    def renew_room(self, room_id: int, months: int = 12) -> dict[str, Any]:
+        return renew_room(int(room_id), int(months))
+
+    @_api_action
+    def preview_checkout(self, room_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        return preview_checkout(
+            int(room_id),
+            checkout_date=str(payload.get("checkout_date") or _today_iso()),
+            water=payload.get("water"),
+            electric=payload.get("electric"),
+            hot_water=payload.get("hot_water"),
+            deduction_amount=payload.get("deduction_amount", 0),
+            deduction_note=str(payload.get("deduction_note") or ""),
+        )
+
+    @_api_action
+    def checkout_room(self, room_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        return checkout_room(
+            int(room_id),
+            checkout_date=str(payload.get("checkout_date") or _today_iso()),
+            water=payload.get("water"),
+            electric=payload.get("electric"),
+            hot_water=payload.get("hot_water"),
+            deduction_amount=payload.get("deduction_amount", 0),
+            deduction_note=str(payload.get("deduction_note") or ""),
+        )
+
+    # ── 3. 抄表出账与收据 ──────────────────────────────────────
+    @_api_action
+    def get_billing_context(self, bill_month: str | None = None) -> dict[str, Any]:
+        month = (bill_month or _current_month()).strip()
+        today_date = dt.date.today()
+        rooms = list_rooms()
+        bills = list_bills()
+        rooms_by_id = {int(r["id"]): r for r in rooms}
+
+        unpaid_by_room: dict[int, float] = {}
+        billed_room_ids: set[int] = set()
+        for b in bills:
+            rid = int(b["room_id"])
+            rem = bill_outstanding(b)
+            if rem > 0:
+                unpaid_by_room[rid] = unpaid_by_room.get(rid, 0.0) + rem
+            if str(b.get("bill_month") or "") == month:
+                billed_room_ids.add(rid)
+
+        occupied_rooms = [
+            _enrich_room(
+                r,
+                month=month,
+                unpaid_by_room=unpaid_by_room,
+                billed_room_ids=billed_room_ids,
+                today_date=today_date,
+            )
+            for r in rooms
+            if r.get("status") == ROOM_STATUS_RENTED
+        ]
+        recent_bills = [_enrich_bill(b, rooms_by_id, today_date) for b in bills[:80]]
+        return {
+            "bill_month": month,
+            "occupied_rooms": occupied_rooms,
+            "recent_bills": recent_bills,
+        }
+
+    @_api_action
+    def create_bill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        room_id = int(payload["room_id"])
+        room = get_room(room_id)
+        if room is None:
+            raise ValueError("房间不存在")
+
+        bill_month = str(payload.get("bill_month") or _current_month()).strip()
+        due_date = str(payload.get("due_date") or "").replace("/", "-").strip()
+        reading_date = str(payload.get("reading_date") or _today_iso()).strip()
+        rent_start = str(payload.get("rent_start_date") or "").strip()
+        rent_end = str(payload.get("rent_end_date") or "").strip()
+        rent_note = str(payload.get("rent_calc_note") or "").strip()
+        if not rent_start or not rent_end:
+            next_pay = str(room.get("next_pay_date") or room.get("start_date") or "").strip()
+            pay_day = int(next_pay[8:10]) if len(next_pay) >= 10 and next_pay[8:10].isdigit() else 1
+            rent_start, rent_end = default_rent_period_for_pay_day(
+                bill_month, pay_day, pay_cycle_months(room)
+            )
+            if not rent_note:
+                rent_note = f"{rent_start} 至 {rent_end}"
+
+        def _opt_float(key: str) -> float | None:
+            val = payload.get(key)
+            if val is None or val == "":
+                return None
+            return float(val)
+
+        meter_replacement = payload.get("meter_replacement")
+        bill_id, reading_id = create_bill_with_optional_reading(
+            room_id=room_id,
+            bill_month=bill_month,
+            rent_amount=float(payload.get("rent_amount") or 0),
+            water_usage=float(payload.get("water_usage") or 0),
+            water_fee=float(payload.get("water_fee") or 0),
+            electric_usage=float(payload.get("electric_usage") or 0),
+            electric_fee=float(payload.get("electric_fee") or 0),
+            hot_water_usage=float(payload.get("hot_water_usage") or 0),
+            hot_water_fee=float(payload.get("hot_water_fee") or 0),
+            other_fee=float(payload.get("other_fee") or 0),
+            total_amount=_opt_float("total_amount"),
+            due_date=due_date,
+            reading_date=reading_date,
+            prev_water_reading=_opt_float("prev_water_reading"),
+            prev_electric_reading=_opt_float("prev_electric_reading"),
+            current_water_reading=_opt_float("current_water_reading"),
+            current_electric_reading=_opt_float("current_electric_reading"),
+            prev_hot_water_reading=_opt_float("prev_hot_water_reading"),
+            current_hot_water_reading=_opt_float("current_hot_water_reading"),
+            rent_start_date=rent_start,
+            rent_end_date=rent_end,
+            rent_calc_note=rent_note,
+            save_meter_reading=bool(payload.get("save_meter_reading", True)),
+            meter_notes=str(payload.get("meter_notes") or "抄表出账"),
+            meter_replacement=meter_replacement if isinstance(meter_replacement, dict) else None,
+            extra_fee_note=str(payload.get("extra_fee_note") or ""),
+        )
+        bill = get_bill(bill_id) if bill_id else None
+        return {"bill_id": bill_id, "reading_id": reading_id, "bill": bill}
+
+    @_api_action
+    def batch_create_bills(self, bill_month: str | None = None) -> dict[str, Any]:
+        month = (bill_month or _current_month()).strip()
+        rooms = list_rooms(status=ROOM_STATUS_RENTED)
+        rows: list[dict[str, Any]] = []
+        for r in rooms:
+            rid = int(r["id"])
+            if get_bill_by_month(rid, month) is not None:
+                continue
+            cycle_m = pay_cycle_months(r)
+            rent = float(r.get("monthly_rent") or 0) * cycle_m
+            fixed = float(r.get("fixed_fee") or 0) * cycle_m
+            due = str(r.get("next_pay_date") or "").strip()
+            if not due:
+                due = f"{month}-01"
+            rows.append(
+                {
+                    "room_id": rid,
+                    "rent_amount": rent,
+                    "other_fee": fixed,
+                    "total_amount": round(rent + fixed, 2),
+                    "due_date": due,
+                }
+            )
+        if not rows:
+            return {"created_count": 0, "skipped_count": len(rooms), "created_bill_ids": []}
+        res = batch_create_bills(month, rows)
+        done = res.get("done") or []
+        skipped = res.get("skipped") or []
+        return {
+            "created_count": len(done),
+            "skipped_count": len(skipped) + (len(rooms) - len(rows)),
+            "created_bill_ids": [x["bill_id"] for x in done if x.get("bill_id") is not None],
+            "done": done,
+            "skipped": skipped,
+        }
+
+    @_api_action
+    def get_wechat_text(self, bill_id: int) -> str:
+        bill = get_bill(int(bill_id))
+        if bill is None:
+            raise ValueError("账单不存在")
+        room = get_room(int(bill["room_id"])) or {}
+        room_no = room.get("room_no") or ""
+        tenant = bill.get("tenant_name") or room.get("tenant_name") or "租客"
+        rem = bill_outstanding(bill)
+        total = float(bill.get("total_amount") or 0)
+        due = bill.get("due_date") or "近期"
+        parts = [
+            f"{tenant}您好，{room_no}室 {bill.get('bill_month', '')} 房租水电账单已生成：",
+            f"• 房租：¥{float(bill.get('rent_amount') or 0):.2f}",
+        ]
+        if float(bill.get("water_fee") or 0) > 0:
+            parts.append(
+                f"• 冷水费（{bill.get('water_usage', 0)}吨）：¥{float(bill['water_fee']):.2f}"
+            )
+        if float(bill.get("hot_water_fee") or 0) > 0:
+            parts.append(
+                f"• 热水费（{bill.get('hot_water_usage', 0)}吨）：¥{float(bill['hot_water_fee']):.2f}"
+            )
+        if float(bill.get("electric_fee") or 0) > 0:
+            parts.append(
+                f"• 电费（{bill.get('electric_usage', 0)}度）：¥{float(bill['electric_fee']):.2f}"
+            )
+        if float(bill.get("other_fee") or 0) != 0:
+            parts.append(f"• 固定杂费/临时项：¥{float(bill['other_fee']):.2f}")
+        parts.append(f"合计：¥{total:.2f}，当前尚欠：¥{rem:.2f}。")
+        parts.append(f"请于 {due} 前转账，谢谢！")
+        return "\n".join(parts)
+
+    @_api_action
+    def copy_to_clipboard(self, text: str) -> bool:
+        content = str(text or "")
+        sys_name = platform.system()
+        if sys_name == "Darwin":
+            subprocess.run(["pbcopy"], input=content.encode("utf-8"), check=True)
+            return True
+        if sys_name == "Windows":
+            subprocess.run(["clip"], input=content.encode("utf-16le"), check=True)
+            return True
+        return False
+
+    @_api_action
+    def export_bills_excel(self, bill_month: str | None = None) -> dict[str, Any]:
+        path = exporter.export_bills_csv(bill_month=bill_month or None)
+        return {"path": path, "filename": os.path.basename(path)}
+
+    @_api_action
+    def export_bill_print(self, bill_id: int) -> dict[str, Any]:
+        path = exporter.export_bill_print_html(int(bill_id))
+        return {"path": path, "filename": os.path.basename(path)}
+
+    # ── 4. 收款与撤回 ──────────────────────────────────────────
+    @_api_action
+    def record_payment(
+        self,
+        bill_id: int,
+        amount: float = 0.0,
+        waive_amount: float = 0.0,
+        advance_next_pay: bool = True,
+        payment_method: str = "微信",
+    ) -> dict[str, Any]:
+        bid = int(bill_id)
+        bill = get_bill(bid)
+        if bill is None:
+            raise ValueError("账单不存在")
+        room = get_room(int(bill["room_id"]))
+        amt = round(float(amount or 0), 2)
+        waive = round(float(waive_amount or 0), 2)
+        if amt <= 0 and waive <= 0:
+            raise ValueError("实收金额和抹零金额不能同时为 0")
+
+        updated = bill
+        if amt > 0:
+            updated = record_bill_payment(bid, amt, payment_method=payment_method)
+        if waive > 0:
+            updated = waive_bill_amount(bid, waive)
+
+        settled = str(updated.get("status") or "") == BILL_STATUS_PAID
+        advanced_to = ""
+        if settled and advance_next_pay and room is not None:
+            old_next = str(room.get("next_pay_date") or "").strip()
+            base_date = (
+                dt.date.fromisoformat(old_next)
+                if old_next
+                else dt.date.today()
+            )
+            span = pay_cycle_months(room)
+            new_next = add_months(base_date, span).isoformat()
+            update_room(int(room["id"]), next_pay_date=new_next)
+            remember_pay_advance(bid, old_next, new_next)
+            advanced_to = new_next
+
+        return {
+            "bill": get_bill(bid),
+            "settled": settled,
+            "advanced_next_pay_date": advanced_to,
+        }
+
+    @_api_action
+    def undo_bill_payment(self, bill_id: int) -> dict[str, Any]:
+        bid = int(bill_id)
+        bill = get_bill(bid)
+        if bill is None:
+            raise ValueError("账单不存在")
+        ok = mark_bill_unpaid(bid)
+        if ok and bill.get("pay_advanced"):
+            room = get_room(int(bill["room_id"]))
+            adv_to = str(bill.get("pay_advance_to") or "").strip()
+            adv_from = str(bill.get("pay_advance_from") or "").strip()
+            if room is not None and str(room.get("next_pay_date") or "").strip() == adv_to:
+                update_room(int(room["id"]), next_pay_date=adv_from)
+            clear_pay_advance(bid)
+        return {"undone": ok, "bill": get_bill(bid)}
+
+    # ── 5. 收支账本 ────────────────────────────────────────────
+    @_api_action
+    def get_ledger(self, year: int | None = None, month: str | None = None) -> dict[str, Any]:
+        today_date = dt.date.today()
+        target_year = int(year or today_date.year)
+        target_month = (month or today_date.strftime("%Y-%m")).strip()
+
+        summary = year_summary(target_year)
+        expenses = list_expenses(year=target_year)
+        bills = list_bills()
+
+        month_paid_parts = [
+            float(b.get("paid_amount") or 0)
+            for b in bills
+            if (
+                str(b.get("paid_date") or "").startswith(target_month)
+                or (
+                    not str(b.get("paid_date") or "").strip()
+                    and str(b.get("bill_month") or "") == target_month
+                )
+            )
+            and float(b.get("paid_amount") or 0) > 0
+        ]
+        month_exp_parts = [
+            float(e.get("amount") or 0)
+            for e in expenses
+            if str(e.get("expense_date") or "").startswith(target_month)
+        ]
+        paid_month = money_float(sum_money(month_paid_parts, field="paid_month"))
+        exp_month = money_float(sum_money(month_exp_parts, field="exp_month"))
+        net_month = money_float(sum_money([paid_month, -exp_month], field="net_month"))
+
+        cur_y, cur_m = map(int, target_month.split("-"))
+        history: list[dict[str, Any]] = []
+        for delta in range(-5, 1):
+            y, m = _shift_month(cur_y, cur_m, delta)
+            ym = f"{y:04d}-{m:02d}"
+            parts = [
+                float(b.get("paid_amount") or 0)
+                for b in bills
+                if (
+                    str(b.get("paid_date") or "").startswith(ym)
+                    or (
+                        not str(b.get("paid_date") or "").strip()
+                        and str(b.get("bill_month") or "") == ym
+                    )
+                )
+                and float(b.get("paid_amount") or 0) > 0
+            ]
+            val = money_float(sum_money(parts, field="hist"))
+            history.append({"month": ym, "label": f"{m}月", "value": val})
+
+        return {
+            "year": target_year,
+            "current_month": target_month,
+            "month_kpis": {
+                "paid": paid_month,
+                "expenses": exp_month,
+                "net": net_month,
+                "expense_count": len(month_exp_parts),
+            },
+            "year_summary": summary,
+            "expenses": expenses,
+            "monthly_history": history,
+        }
+
+    @_api_action
+    def add_expense(self, payload: dict[str, Any]) -> dict[str, Any]:
+        exp_id = add_expense(
+            expense_date=str(payload.get("expense_date") or _today_iso()).strip(),
+            amount=float(payload.get("amount") or 0),
+            category=str(payload.get("category") or "维修").strip(),
+            room_id=int(payload["room_id"]) if payload.get("room_id") else None,
+            note=str(payload.get("note") or "").strip(),
+        )
+        return {"id": exp_id}
+
+    @_api_action
+    def delete_expense(self, expense_id: int) -> bool:
+        return delete_expense(int(expense_id))
+
+    # ── 6. 备份、设置与素材 ────────────────────────────────────
+    @_api_action
+    def get_backup_info(self) -> dict[str, Any]:
+        db_path = preferred_db_path()
+        backup_dir = os.path.join(os.path.dirname(db_path), "backups")
+        backups: list[dict[str, Any]] = []
+        if os.path.isdir(backup_dir):
+            for name in sorted(os.listdir(backup_dir), reverse=True)[:10]:
+                if name.endswith(".db"):
+                    full = os.path.join(backup_dir, name)
+                    backups.append(
+                        {
+                            "name": name,
+                            "path": full,
+                            "size_kb": round(os.path.getsize(full) / 1024, 1),
+                        }
+                    )
+        return {
+            "db_path": db_path,
+            "backup_dir": backup_dir,
+            "recent_backups": backups,
+        }
+
+    @_api_action
+    def export_backup(self, dest_path: str | None = None) -> dict[str, Any]:
+        target = dest_path
+        if not target and self._window is not None:
+            import webview
+
+            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            res = self._window.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename=f"rent_backup_{stamp}.db",
+                file_types=("SQLite 数据库 (*.db)",),
+            )
+            if not res:
+                return {"cancelled": True, "path": ""}
+            target = res if isinstance(res, str) else res[0]
+        if not target:
+            db_path = preferred_db_path()
+            backup_dir = os.path.join(os.path.dirname(db_path), "backups")
+            os.makedirs(backup_dir, exist_ok=True)
+            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            target = os.path.join(backup_dir, f"manual_backup_{stamp}.db")
+        saved = export_database_backup(target)
+        return {"cancelled": False, "path": saved}
+
+    @_api_action
+    def restore_backup(self, backup_path: str | None = None) -> dict[str, Any]:
+        target = backup_path
+        if not target and self._window is not None:
+            import webview
+
+            res = self._window.create_file_dialog(
+                webview.OPEN_DIALOG,
+                allow_multiple=False,
+                file_types=("SQLite 数据库 (*.db)",),
+            )
+            if not res:
+                return {"cancelled": True, "path": ""}
+            target = res[0] if isinstance(res, (list, tuple)) else res
+        if not target:
+            raise ValueError("请选择要恢复的备份文件")
+        restored = restore_database_from_backup(target)
+        return {"cancelled": False, "path": restored}
+
+    @_api_action
+    def get_receipt_prefs(self) -> dict[str, Any]:
+        prefs = load_receipt_prefs()
+        qr_path = qr_image_path()
+        stamp_path = stamp_image_path()
+        return {
+            "payee_name": prefs.get("payee_name") or "房东",
+            "qr_data_uri": _image_file_to_data_uri(qr_path),
+            "stamp_data_uri": _image_file_to_data_uri(stamp_path),
+        }
+
+    @_api_action
+    def save_payee_name(self, name: str) -> str:
+        return save_payee_name(name)
+
+    @_api_action
+    def get_ui_prefs(self) -> dict[str, Any]:
+        prefs = _load_ui_prefs()
+        return {
+            "font_size": prefs.get("font_size", "lg"),
+        }
+
+    @_api_action
+    def save_ui_prefs(self, prefs: dict[str, Any]) -> dict[str, Any]:
+        cur = _load_ui_prefs()
+        if "font_size" in prefs and prefs["font_size"] in ("std", "lg", "xl"):
+            cur["font_size"] = prefs["font_size"]
+        _save_ui_prefs(cur)
+        return cur

@@ -20,6 +20,9 @@ notify_state.json
 .env
 .env.*
 !.env.example
+.venv/
+node_modules/
+frontend/dist/
 
 # 系统文件
 .DS_Store

@@ -1,0 +1,132 @@
+import type {
+  ApiResult,
+  BackupInfo,
+  BillItem,
+  DashboardData,
+  LedgerData,
+  ReceiptPrefs,
+  RoomItem,
+} from '../types/models'
+
+type PyWebViewApi = Record<string, (...args: unknown[]) => Promise<ApiResult<unknown>>>
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api?: PyWebViewApi
+    }
+  }
+}
+
+function getNativeApi(): PyWebViewApi | null {
+  return window.pywebview?.api ?? null
+}
+
+export async function waitForPywebview(timeoutMs = 3000): Promise<boolean> {
+  if (getNativeApi()) return true
+  return new Promise((resolve) => {
+    const start = Date.now()
+    const onReady = () => {
+      window.removeEventListener('pywebviewready', onReady)
+      resolve(true)
+    }
+    window.addEventListener('pywebviewready', onReady)
+    const timer = window.setInterval(() => {
+      if (getNativeApi()) {
+        window.clearInterval(timer)
+        window.removeEventListener('pywebviewready', onReady)
+        resolve(true)
+      } else if (Date.now() - start > timeoutMs) {
+        window.clearInterval(timer)
+        window.removeEventListener('pywebviewready', onReady)
+        resolve(false)
+      }
+    }, 50)
+  })
+}
+
+async function callApi<T>(method: string, ...args: unknown[]): Promise<T> {
+  const native = getNativeApi()
+  if (!native || typeof native[method] !== 'function') {
+    throw new Error(`桌面服务未就绪（${method}），请在租房管家桌面端中运行`)
+  }
+  const res = (await native[method](...args)) as ApiResult<T>
+  if (!res || !res.ok) {
+    throw new Error(res?.error || '操作失败')
+  }
+  return res.data as T
+}
+
+export const api = {
+  getDashboard: (month?: string) => callApi<DashboardData>('get_dashboard', month ?? null),
+  listRooms: (month?: string) => callApi<RoomItem[]>('list_rooms', month ?? null),
+  getRoomDetail: (roomId: number) =>
+    callApi<{ room: RoomItem; bills: BillItem[]; meters: unknown[]; history_counts: Record<string, number> }>(
+      'get_room_detail',
+      roomId
+    ),
+  createRoom: (payload: Record<string, unknown>) => callApi<RoomItem>('create_room', payload),
+  updateRoomInfo: (roomId: number, payload: Record<string, unknown>) =>
+    callApi<RoomItem>('update_room_info', roomId, payload),
+  moveInTenant: (roomId: number, payload: Record<string, unknown>) =>
+    callApi<Record<string, unknown>>('move_in_tenant', roomId, payload),
+  renewRoom: (roomId: number, months: number) =>
+    callApi<{ room_id: number; old_end_date: string; end_date: string; months: number }>(
+      'renew_room',
+      roomId,
+      months
+    ),
+  previewCheckout: (roomId: number, payload: Record<string, unknown>) =>
+    callApi<Record<string, unknown>>('preview_checkout', roomId, payload),
+  checkoutRoom: (roomId: number, payload: Record<string, unknown>) =>
+    callApi<Record<string, unknown>>('checkout_room', roomId, payload),
+  getBillingContext: (billMonth?: string) =>
+    callApi<{ bill_month: string; occupied_rooms: RoomItem[]; recent_bills: BillItem[] }>(
+      'get_billing_context',
+      billMonth ?? null
+    ),
+  createBill: (payload: Record<string, unknown>) =>
+    callApi<{ bill_id: number; reading_id: number; bill: BillItem }>('create_bill', payload),
+  batchCreateBills: (billMonth?: string) =>
+    callApi<{ created_count: number; skipped_count: number; created_bill_ids: number[] }>(
+      'batch_create_bills',
+      billMonth ?? null
+    ),
+  getWechatText: (billId: number) => callApi<string>('get_wechat_text', billId),
+  copyToClipboard: (text: string) => callApi<boolean>('copy_to_clipboard', text),
+  exportBillsExcel: (billMonth?: string) =>
+    callApi<{ path: string; filename: string }>('export_bills_excel', billMonth ?? null),
+  exportBillPrint: (billId: number) =>
+    callApi<{ path: string; filename: string }>('export_bill_print', billId),
+  recordPayment: (
+    billId: number,
+    amount: number,
+    waiveAmount: number,
+    advanceNextPay: boolean,
+    paymentMethod = '微信'
+  ) =>
+    callApi<{ bill: BillItem; settled: boolean; advanced_next_pay_date: string }>(
+      'record_payment',
+      billId,
+      amount,
+      waiveAmount,
+      advanceNextPay,
+      paymentMethod
+    ),
+  undoBillPayment: (billId: number) =>
+    callApi<{ undone: boolean; bill: BillItem }>('undo_bill_payment', billId),
+  getLedger: (year?: number, month?: string) =>
+    callApi<LedgerData>('get_ledger', year ?? null, month ?? null),
+  addExpense: (payload: Record<string, unknown>) => callApi<{ id: number }>('add_expense', payload),
+  deleteExpense: (expenseId: number) => callApi<boolean>('delete_expense', expenseId),
+  getBackupInfo: () => callApi<BackupInfo>('get_backup_info'),
+  exportBackup: (destPath?: string) =>
+    callApi<{ cancelled: boolean; path: string }>('export_backup', destPath ?? null),
+  restoreBackup: (backupPath?: string) =>
+    callApi<{ cancelled: boolean; path: string }>('restore_backup', backupPath ?? null),
+  getReceiptPrefs: () => callApi<ReceiptPrefs>('get_receipt_prefs'),
+  savePayeeName: (name: string) => callApi<string>('save_payee_name', name),
+  getUiPrefs: () => callApi<{ font_size: 'std' | 'lg' | 'xl' }>('get_ui_prefs'),
+  saveUiPrefs: (prefs: { font_size: 'std' | 'lg' | 'xl' }) =>
+    callApi<{ font_size: string }>('save_ui_prefs', prefs),
+}
