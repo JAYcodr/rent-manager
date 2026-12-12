@@ -101,7 +101,7 @@ class NotifySettingsDialog(tk.Toplevel):
             text="通过 QQ 邮箱发送，微信“QQ邮箱提醒”接收；软件需保持运行。",
             bg=BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + self.app.font_scale_offset)),
             anchor="w",
         ).pack(anchor="w", pady=(4, 0))
 
@@ -241,7 +241,7 @@ class NotifySettingsDialog(tk.Toplevel):
             ),
             bg=BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + self.app.font_scale_offset)),
             justify="left",
             anchor="w",
             wraplength=700,
@@ -254,7 +254,7 @@ class NotifySettingsDialog(tk.Toplevel):
             textvariable=self.status_var,
             bg=INFO_BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + self.app.font_scale_offset)),
             anchor="w",
             justify="left",
             wraplength=700,

@@ -10,37 +10,70 @@ from rentmgr.domain.constants import BILL_STATUSES, ROOM_STATUSES
 
 _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
+_LOOSE_DATE_PATTERN = re.compile(
+    r"^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$"
+)
+_LOOSE_MONTH_PATTERN = re.compile(r"^(\d{4})[-/.年](\d{1,2})月?$")
 
 
 def _clean_text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
+def parse_user_date(value: Any) -> dt.date:
+    """把用户输入收成日期。允许 2026-1-2、2026/1/2、2026.1.2、2026年1月2日。"""
+    text = _clean_text(value)
+    if not text:
+        raise ValueError("日期不能为空")
+    if _ISO_DATE_PATTERN.fullmatch(text):
+        return dt.date.fromisoformat(text)
+    matched = _LOOSE_DATE_PATTERN.fullmatch(text)
+    if not matched:
+        raise ValueError(f"日期看不懂：{text}")
+    year, month, day = (int(matched.group(1)), int(matched.group(2)), int(matched.group(3)))
+    return dt.date(year, month, day)
+
+
+def parse_user_month(value: Any) -> str:
+    """把用户输入收成 YYYY-MM。允许 2026-1、2026/1、2026.1、2026年1月。"""
+    text = _clean_text(value)
+    if not text:
+        raise ValueError("月份不能为空")
+    if _ISO_MONTH_PATTERN.fullmatch(text):
+        parsed = dt.datetime.strptime(text, "%Y-%m")
+        return parsed.strftime("%Y-%m")
+    matched = _LOOSE_MONTH_PATTERN.fullmatch(text)
+    if not matched:
+        raise ValueError(f"月份看不懂：{text}")
+    year, month = int(matched.group(1)), int(matched.group(2))
+    return dt.date(year, month, 1).strftime("%Y-%m")
+
+
 def _norm_date(value: Any, field: str, required: bool = False) -> str:
-    """校验并规范化为 YYYY-MM-DD；空值仅在非必填时允许。"""
+    """校验并规范化为 YYYY-MM-DD；空值仅在非必填时允许。
+
+    界面可以写 2026/1/2，入库仍统一成 YYYY-MM-DD，避免比较和出账周期算错。
+    """
     text = _clean_text(value)
     if not text:
         if required:
             raise ValueError(f"{field} 不能为空，格式为 YYYY-MM-DD")
         return ""
-    if not _ISO_DATE_PATTERN.fullmatch(text):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM-DD，收到：{text!r}")
     try:
-        return dt.date.fromisoformat(text).isoformat()
+        return parse_user_date(text).isoformat()
     except (ValueError, OverflowError):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM-DD，收到：{text!r}") from None
+        raise ValueError(
+            f"{field} 格式必须是有效日期，例如 2026-01-02，收到：{text!r}"
+        ) from None
 
 
 def _norm_month(value: Any, field: str = "bill_month") -> str:
     text = _clean_text(value)
     if not text:
         raise ValueError(f"{field} 不能为空，格式为 YYYY-MM")
-    if not _ISO_MONTH_PATTERN.fullmatch(text):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM，收到：{text!r}")
     try:
-        parsed = dt.datetime.strptime(text, "%Y-%m")
+        return parse_user_month(text)
     except (ValueError, OverflowError):
         raise ValueError(f"{field} 格式必须是 YYYY-MM，收到：{text!r}") from None
-    return parsed.strftime("%Y-%m")
 
 
 def _norm_room_status(value: Any) -> str:

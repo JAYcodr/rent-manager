@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 
 import database as db
 
+from rentmgr.domain.norms import parse_user_date
 from rentmgr.ui.formatters import number_to_text
 from rentmgr.ui.theme import (
     BG,
@@ -137,7 +138,7 @@ class MeterReadingDialog(tk.Toplevel):
             ),
             bg=BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + getattr(getattr(self.master, "app", self.master), "font_scale_offset", 0))),
             anchor="w",
         ).pack(anchor="w", pady=(3, 0))
 
@@ -163,7 +164,7 @@ class MeterReadingDialog(tk.Toplevel):
             text="备注",
             bg=CARD,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + getattr(getattr(self.master, "app", self.master), "font_scale_offset", 0))),
             anchor="w",
         ).pack(fill="x", pady=(10, 4))
         self.notes_text = tk.Text(
@@ -194,7 +195,7 @@ class MeterReadingDialog(tk.Toplevel):
             text="日期格式 YYYY-MM-DD；读数必须为非负数字；至少填写一项。",
             bg=BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + getattr(getattr(self.master, "app", self.master), "font_scale_offset", 0))),
             anchor="w",
         ).pack(side="left")
         ttk.Button(
@@ -272,16 +273,18 @@ class MeterReadingDialog(tk.Toplevel):
 
     def _save(self) -> None:
         raw_date = self.date_var.get().strip()
-        if not ISO_DATE_PATTERN.fullmatch(raw_date):
+        try:
+            record_date = parse_user_date(raw_date).isoformat()
+        except (ValueError, OverflowError):
             messagebox.showwarning(
                 "请检查输入",
-                "抄表日期格式应为 YYYY-MM-DD。",
+                "抄表日期看不懂，例如可以写 2026-01-02 或 2026/1/2。",
                 parent=self,
             )
             return
         try:
-            record_date = dt.date.fromisoformat(raw_date).isoformat()
-        except ValueError:
+            record_date = parse_user_date(raw_date).isoformat()
+        except (ValueError, OverflowError):
             messagebox.showwarning(
                 "请检查输入",
                 "抄表日期不是有效日期。",

@@ -818,9 +818,9 @@ class RentApp(tk.Tk):
             (
                 "pending",
                 "待处理提醒",
-                "包含逾期账单、近期交租与合同到期",
+                "该收款、该出账和合同到期，点这里回到本页",
                 RED,
-                None,
+                lambda: self.switch_tab("home"),
             ),
         )
         for column, (key, caption, hint, accent, on_click) in enumerate(
@@ -847,7 +847,7 @@ class RentApp(tk.Tk):
         self.warning_sections: dict[str, WarningSection] = {}
         overdue = WarningSection(
             content,
-            title="未收账单（逾期/7天内）",
+            title="该收款",
             unit="笔",
             accent=RED,
             row_bg=RED_BG,
@@ -859,8 +859,9 @@ class RentApp(tk.Tk):
                 ("amount", "金额", 108, "e"),
                 ("days", "天数", 68, "center"),
             ),
-            empty_text="✓ 没有逾期或即将到期的未收账单。",
-            on_open=self.open_room_from_warning,
+            empty_text="✓ 没有需要收款的账单。",
+            on_open=self.open_collect_from_warning,
+            action_text="去收款",
             font_family=self.ui_font_family,
             title_font=self.font_section,
             badge_font=self.font_small_bold,
@@ -879,7 +880,7 @@ class RentApp(tk.Tk):
 
         upcoming = WarningSection(
             right,
-            title="7 天内或已逾期交租",
+            title="该出账",
             unit="套",
             accent=ORANGE,
             row_bg=ORANGE_BG,
@@ -891,8 +892,9 @@ class RentApp(tk.Tk):
                 ("rent", "月租金", 90, "e"),
                 ("days", "剩余", 92, "center"),
             ),
-            empty_text="✓ 暂无近期交租提醒。",
-            on_open=self.open_room_from_warning,
+            empty_text="✓ 暂时没有要出账的房子。",
+            on_open=self.open_issue_from_warning,
+            action_text="去出账",
             font_family=self.ui_font_family,
             empty_width=280,
             title_font=self.font_section,
@@ -920,6 +922,7 @@ class RentApp(tk.Tk):
             ),
             empty_text="✓ 暂无合同到期提醒。",
             on_open=self.open_room_from_warning,
+            action_text="看房源",
             font_family=self.ui_font_family,
             empty_width=280,
             title_font=self.font_section,
@@ -933,7 +936,7 @@ class RentApp(tk.Tk):
 
         tk.Label(
             tab,
-            text="小贴士：双击任意预警行，即可直接跳转到该房源查看或修改；按 F5 可随时刷新。",
+            text="先点一行，再点「去收款」或「去出账」；也可以双击这一行。按 F5 刷新。",
             bg=BG,
             fg=MUTED,
             font=self.font_small,
@@ -1059,6 +1062,20 @@ class RentApp(tk.Tk):
             command=self._on_edit_room,
         )
         self.edit_room_btn.pack(side="left", padx=(0, 8))
+        self.bill_room_btn = ttk.Button(
+            actions,
+            text="去出账",
+            style="Ghost.TButton",
+            command=self._on_bill_selected_room,
+        )
+        self.bill_room_btn.pack(side="left", padx=(0, 8))
+        self.view_room_bills_btn = ttk.Button(
+            actions,
+            text="看该房账单",
+            style="Ghost.TButton",
+            command=self._on_view_selected_room_bills,
+        )
+        self.view_room_bills_btn.pack(side="left", padx=(0, 8))
         self.delete_room_btn = ttk.Button(
             actions,
             text="停用/删除",
@@ -1128,6 +1145,13 @@ class RentApp(tk.Tk):
         self.room_search_entry = ttk.Entry(
             search_box, textvariable=self._room_search_var, width=22
         )
+        tk.Label(
+            search_box,
+            text="房号 / 租客 / 电话",
+            bg=CARD,
+            fg=MUTED,
+            font=self.font_small,
+        ).pack(side="left", padx=(8, 0))
         self.room_search_entry.pack(side="left")
         self.room_search_entry.bind(
             "<KeyRelease>", lambda _e: self.refresh_rooms()
@@ -1221,7 +1245,7 @@ class RentApp(tk.Tk):
         ).pack(side="left")
         self.export_room_btn = ttk.Button(
             footer,
-            text="导出合同/交租日历(.ics)",
+            text="导出合同/交租日历",
             style="Ghost.TButton",
             command=self._on_export_room_ics,
         )
@@ -1229,7 +1253,7 @@ class RentApp(tk.Tk):
         self.export_room_btn.state(["disabled"])
         tk.Label(
             footer,
-            text="双击房源行即可编辑 · Delete 删除",
+            text="先点一行，再编辑、出账或查看账单",
             bg=BG,
             fg=MUTED,
             font=self.font_small,
@@ -1291,17 +1315,16 @@ class RentApp(tk.Tk):
             self.home_subtitle_var.set(f"数据读取失败：{exc}")
             return
 
-        overdue = warnings.get("overdue_bills", [])
-        due_soon = warnings.get("due_soon_bills", [])
-        upcoming = warnings.get("upcoming_pay_rooms", [])
-        expiring = warnings.get("expiring_contracts", [])
-        unpaid_reminders = list(overdue) + list(due_soon)
+        split = db.split_home_warnings(warnings)
+        collect_bills = split["collect_bills"]
+        issue_rooms = split["issue_rooms"]
+        expiring = split["expiring_contracts"]
 
         self.warning_sections["overdue"].update_rows(
-            unpaid_reminders, self._build_overdue_row
+            collect_bills, self._build_overdue_row
         )
         self.warning_sections["upcoming"].update_rows(
-            upcoming, self._build_upcoming_row
+            issue_rooms, self._build_upcoming_row
         )
         self.warning_sections["expiring"].update_rows(
             expiring, self._build_expiring_row
@@ -1314,9 +1337,7 @@ class RentApp(tk.Tk):
             text=f"{len(vacant)} 套", fg=TEXT
         )
 
-        pending = (
-            len(overdue) + len(due_soon) + len(upcoming) + len(expiring)
-        )
+        pending = int(split["pending_count"])
         pending_label = self.stat_value_labels["pending"]
         pending_label.configure(
             text=f"{pending} 项", fg=RED if pending else GREEN
@@ -1632,6 +1653,10 @@ class RentApp(tk.Tk):
         state = ["!disabled"] if enabled else ["disabled"]
         self.edit_room_btn.state(state)
         self.delete_room_btn.state(state)
+        if hasattr(self, "bill_room_btn"):
+            self.bill_room_btn.state(state)
+        if hasattr(self, "view_room_bills_btn"):
+            self.view_room_bills_btn.state(state)
         if hasattr(self, "export_room_btn"):
             self.export_room_btn.state(state)
 
@@ -1644,6 +1669,37 @@ class RentApp(tk.Tk):
 
     def _on_add_room(self) -> None:
         self._open_room_dialog(None)
+
+    def _on_bill_selected_room(self) -> None:
+        room_id = self._selected_room_id()
+        if room_id is None:
+            messagebox.showinfo(
+                "请选择房源", "请先在列表中选择一套房源。", parent=self
+            )
+            return
+        room = db.get_room(room_id)
+        if room is None:
+            self.refresh_rooms()
+            return
+        if room.get("status") != db.ROOM_STATUS_RENTED:
+            messagebox.showinfo(
+                "这套房现在空置",
+                "空置房不能出账。请先把状态改成在租。",
+                parent=self,
+            )
+            return
+        self.switch_tab("billing")
+        self.billing_page.focus_room(room_id)
+
+    def _on_view_selected_room_bills(self) -> None:
+        room_id = self._selected_room_id()
+        if room_id is None:
+            messagebox.showinfo(
+                "请选择房源", "请先在列表中选择一套房源。", parent=self
+            )
+            return
+        self.switch_tab("billing")
+        self.billing_page.show_room_bills(room_id)
 
     def _on_edit_room(self) -> None:
         room_id = self._selected_room_id()
@@ -1854,7 +1910,21 @@ class RentApp(tk.Tk):
             return
         self.notify_export(path, "合同/交租日历")
 
-    def open_room_from_warning(self, room_id: int) -> None:
+    def open_collect_from_warning(self, room_id: int, iid: str = "") -> None:
+        bill_id = None
+        if iid.startswith("bill-"):
+            try:
+                bill_id = int(iid.split("-", 1)[1])
+            except (TypeError, ValueError):
+                bill_id = None
+        self.switch_tab("billing")
+        self.billing_page.focus_bill(bill_id, room_id)
+
+    def open_issue_from_warning(self, room_id: int, iid: str = "") -> None:
+        self.switch_tab("billing")
+        self.billing_page.focus_room(room_id)
+
+    def open_room_from_warning(self, room_id: int, iid: str = "") -> None:
         try:
             room = db.get_room(room_id)
         except Exception as exc:

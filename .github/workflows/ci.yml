@@ -110,6 +110,15 @@ jobs:
             python test_p1_safety.py
           fi
 
+      - name: Run P2 UX tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p2_ux.py
+          else
+            python test_p2_ux.py
+          fi
+
       - name: Run GUI billing flow tests
         shell: bash
         run: |

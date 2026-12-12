@@ -22,7 +22,8 @@ class WarningSection:
         row_fg: str,
         columns: tuple[tuple[str, str, int, str], ...],
         empty_text: str,
-        on_open: Callable[[int], None],
+        on_open: Callable[..., None],
+        action_text: str = "",
         font_family: str,
         empty_width: int = 360,
         title_font: Any = None,
@@ -31,13 +32,14 @@ class WarningSection:
     ) -> None:
         self._unit = unit
         self._on_open = on_open
+        self._action_text = action_text
         self._row_rooms: dict[str, int] = {}
 
         self.container = tk.Frame(
             parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1
         )
 
-        header = tk.Frame(self.container, bg=CARD, height=48)
+        header = tk.Frame(self.container, bg=CARD, height=52)
         header.pack(fill="x")
         header.pack_propagate(False)
 
@@ -61,6 +63,14 @@ class WarningSection:
             pady=4,
         )
         self.count_label.pack(side="right", padx=14)
+        if action_text:
+            self.action_btn = ttk.Button(
+                header,
+                text=action_text,
+                style="Ghost.TButton",
+                command=self._open_selected,
+            )
+            self.action_btn.pack(side="right", padx=(0, 8))
 
         tk.Frame(self.container, bg=BORDER, height=1).pack(fill="x")
 
@@ -111,6 +121,16 @@ class WarningSection:
         self.empty_label.lift()
 
         self.tree.bind("<Double-1>", self._on_double_click)
+        self.tree.bind("<Return>", lambda _event: self._open_selected())
+
+    def _open_selected(self) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        room_id = self._row_rooms.get(iid)
+        if room_id is not None:
+            self._on_open(room_id, iid)
 
     def _on_double_click(self, event: tk.Event) -> None:
         iid = self.tree.identify_row(event.y)
@@ -119,7 +139,7 @@ class WarningSection:
         self.tree.selection_set(iid)
         room_id = self._row_rooms.get(iid)
         if room_id is not None:
-            self._on_open(room_id)
+            self._on_open(room_id, iid)
 
     def update_rows(
         self,

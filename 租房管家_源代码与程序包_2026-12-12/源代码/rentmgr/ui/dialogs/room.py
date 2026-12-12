@@ -11,6 +11,7 @@ from typing import Any
 
 import database as db
 
+from rentmgr.domain.norms import parse_user_date
 from rentmgr.ui.formatters import number_to_text
 from rentmgr.ui.theme import (
     BG,
@@ -206,7 +207,8 @@ class RoomDialog(tk.Toplevel):
         )
         self._add_text_row(left_body, 2, "租客姓名", "tenant_name")
         self._add_text_row(left_body, 3, "联系电话", "phone")
-        self._add_text_row(left_body, 4, "起租日", "start_date")
+        start_entry = self._add_text_row(left_body, 4, "起租日", "start_date")
+        start_entry.bind("<FocusOut>", self._suggest_dates_from_start)
         self._add_text_row(left_body, 5, "合同到期日", "end_date")
         self._add_text_row(left_body, 6, "下次交租日", "next_pay_date")
         tk.Label(
@@ -214,7 +216,7 @@ class RoomDialog(tk.Toplevel):
             text="提示：空置房源不参与预警；填写交租日/到期日后，首页才会提醒。",
             bg=CARD,
             fg=MUTED,
-            font=(self._font_family, 9),
+            font=self._small_font,
             anchor="w",
             justify="left",
             wraplength=330,
@@ -229,8 +231,14 @@ class RoomDialog(tk.Toplevel):
         )
         fee_card.grid(row=0, column=0, sticky="ew")
         fee_body = self._card(fee_card, "费用设置")
-        self._add_text_row(fee_body, 0, "月租金（元）", "monthly_rent")
+        self._add_text_row(fee_body, 0, "月租金（元）*", "monthly_rent", required=True)
         self._add_text_row(fee_body, 1, "押金（元）", "deposit")
+        ttk.Button(
+            fee_body,
+            text="押金同月租",
+            style="Ghost.TButton",
+            command=self._copy_rent_to_deposit,
+        ).grid(row=6, column=1, sticky="w", pady=(4, 0))
         self._add_text_row(fee_body, 2, "水费单价（元/吨）", "water_price")
         self._add_text_row(
             fee_body, 3, "电费单价（元/度）", "electric_price"
@@ -255,7 +263,7 @@ class RoomDialog(tk.Toplevel):
                 text="水表底数",
                 bg=CARD,
                 fg=MUTED,
-                font=(self._font_family, 9),
+                font=self._small_font,
                 anchor="w",
             ).grid(row=0, column=0, sticky="w", padx=(0, 4))
             tk.Label(
@@ -263,7 +271,7 @@ class RoomDialog(tk.Toplevel):
                 text="电表底数",
                 bg=CARD,
                 fg=MUTED,
-                font=(self._font_family, 9),
+                font=self._small_font,
                 anchor="w",
             ).grid(row=0, column=1, sticky="w", padx=4)
             tk.Label(
@@ -271,7 +279,7 @@ class RoomDialog(tk.Toplevel):
                 text="热水表底数",
                 bg=CARD,
                 fg=MUTED,
-                font=(self._font_family, 9),
+                font=self._small_font,
                 anchor="w",
             ).grid(row=0, column=2, sticky="w", padx=(4, 0))
             ttk.Entry(
@@ -292,7 +300,7 @@ class RoomDialog(tk.Toplevel):
                 ),
                 bg=CARD,
                 fg=MUTED,
-                font=(self._font_family, 9),
+                font=self._small_font,
                 justify="left",
                 anchor="w",
                 wraplength=350,
@@ -326,7 +334,7 @@ class RoomDialog(tk.Toplevel):
                 ),
                 bg=CARD,
                 fg=MUTED,
-                font=(self._font_family, 9),
+                font=self._small_font,
                 justify="left",
                 anchor="w",
                 wraplength=340,
@@ -368,10 +376,10 @@ class RoomDialog(tk.Toplevel):
         footer.grid(row=2, column=0, sticky="ew", padx=20, pady=(8, 12))
         tk.Label(
             footer,
-            text="* 为必填项；金额留空按 0 计算；日期格式 YYYY-MM-DD。",
+            text="* 为必填项。在租必须填月租金；空置可不填。日期可写 2026/1/2。Ctrl+回车保存。",
             bg=BG,
             fg=MUTED,
-            font=(self._font_family, 9),
+            font=self._small_font,
             anchor="w",
         ).pack(side="left")
         self.save_btn = ttk.Button(
@@ -382,6 +390,7 @@ class RoomDialog(tk.Toplevel):
             footer, text="取消", style="Ghost.TButton", command=self._cancel
         ).pack(side="right", padx=(0, 8))
 
+        self.bind("<Control-Return>", lambda _event: self._save())
         self._populate_existing()
 
     def _on_mousewheel(self, event: tk.Event) -> None:
@@ -540,16 +549,39 @@ class RoomDialog(tk.Toplevel):
                 raise ValueError(f"{label}不能为负数") from None
             raise ValueError(message) from None
 
+    def _copy_rent_to_deposit(self) -> None:
+        rent = self.vars["monthly_rent"].get().strip()
+        if rent:
+            self.vars["deposit"].set(rent)
+
+    def _suggest_dates_from_start(self, _event: tk.Event | None = None) -> None:
+        raw = self.vars["start_date"].get().strip()
+        if not raw:
+            return
+        try:
+            start = parse_user_date(raw)
+        except (ValueError, OverflowError):
+            return
+        self.vars["start_date"].set(start.isoformat())
+        if not self.vars["next_pay_date"].get().strip():
+            self.vars["next_pay_date"].set(start.isoformat())
+        if not self.vars["end_date"].get().strip():
+            try:
+                end = start.replace(year=start.year + 1) - dt.timedelta(days=1)
+            except ValueError:
+                end = dt.date(start.year + 1, 2, 28)
+            self.vars["end_date"].set(end.isoformat())
+
     def _read_date(self, key: str, label: str) -> str:
         raw = self.vars[key].get().strip()
         if not raw:
             return ""
-        if not ISO_DATE_PATTERN.fullmatch(raw):
-            raise ValueError(f"{label}格式不正确，应为 YYYY-MM-DD")
         try:
-            return dt.date.fromisoformat(raw).isoformat()
+            return parse_user_date(raw).isoformat()
         except (ValueError, OverflowError):
-            raise ValueError(f"{label}格式不正确，应为 YYYY-MM-DD") from None
+            raise ValueError(
+                f"{label}看不懂，例如可以写 2026-01-02 或 2026/1/2"
+            ) from None
 
     def _collect(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
         room_no = self.vars["room_no"].get().strip()
@@ -567,7 +599,9 @@ class RoomDialog(tk.Toplevel):
             "tenant_name": self.vars["tenant_name"].get().strip(),
             "phone": self.vars["phone"].get().strip(),
             "monthly_rent": self._read_money(
-                "monthly_rent", "月租金", required=True
+                "monthly_rent",
+                "月租金",
+                required=self.vars["status"].get().strip() == db.ROOM_STATUS_RENTED,
             ),
             "deposit": self._read_money("deposit", "押金"),
             "water_price": self._read_money("water_price", "水费单价"),

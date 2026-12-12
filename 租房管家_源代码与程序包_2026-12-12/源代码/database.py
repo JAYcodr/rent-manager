@@ -204,7 +204,7 @@ from rentmgr.repos.reminders import (
 )
 from rentmgr.services.billing import create_bill_with_optional_reading
 from rentmgr.services.payments import mark_bill_paid, mark_bill_unpaid
-from rentmgr.services.warnings import get_startup_warnings
+from rentmgr.services.warnings import get_startup_warnings, split_home_warnings
 
 
 # 租金结算周期算法已迁至 rentmgr.domain.rent；门面 re-export 见文件顶部。
@@ -620,11 +620,16 @@ def _run_self_test() -> int:
     check("租金算法：结束日早于开始日报错", reversed_blocked)
 
     try:
-        calculate_period_rent(1000, "2026/01/01", "2026-01-31")
+        calculate_period_rent(1000, "2026年13月40日", "2026-01-31")
         invalid_date_blocked = False
     except ValueError:
         invalid_date_blocked = True
     check("租金算法：非法日期格式报错", invalid_date_blocked)
+    slash_rent = calculate_period_rent(1000, "2026/1/1", "2026/1/31")
+    check(
+        "租金算法：斜杠日期按标准日期计算",
+        abs(slash_rent["rent_amount"] - 1000) < 1e-9,
+    )
 
     # ------------------------------------------------------------------
     # 金额 Decimal / ROUND_HALF_UP 边界（不改 schema，只验计算层）
@@ -823,11 +828,15 @@ def _run_self_test() -> int:
             check("拒绝重复房号", duplicate_blocked)
 
             try:
-                update_room(room_a, end_date="2026/01/01")
+                update_room(room_a, end_date="2026年13月40日")
                 invalid_date_blocked = False
             except ValueError:
                 invalid_date_blocked = True
             check("拒绝非法日期格式", invalid_date_blocked)
+            check(
+                "斜杠日期会收成标准日期",
+                _norm_date("2026/1/2", "end_date") == "2026-01-02",
+            )
 
             reading_old = add_meter_reading(
                 room_a,
@@ -1384,6 +1393,7 @@ __all__ = [
     "get_upcoming_pay_rooms",
     "get_expiring_contracts",
     "get_startup_warnings",
+    "split_home_warnings",
     "align_pay_day_to_month",
     "default_rent_period_for_pay_day",
     "calculate_period_rent",

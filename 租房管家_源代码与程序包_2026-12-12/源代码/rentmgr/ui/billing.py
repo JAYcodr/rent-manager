@@ -24,6 +24,7 @@ from rentmgr.ui.formatters import (
     qty_text,
     should_offer_next_pay_advance,
 )
+from rentmgr.domain.norms import parse_user_date, parse_user_month
 from rentmgr.ui.theme import (
     BORDER,
     CARD,
@@ -76,6 +77,12 @@ class BillingPage(ttk.Frame):
         self.rent_end_var = tk.StringVar()
         self.extra_fee_var = tk.StringVar(value="0")
         self.filter_var = tk.StringVar(value="全部")
+        self.bill_search_var = tk.StringVar()
+        self.bill_month_filter_var = tk.StringVar()
+        self.only_current_room_var = tk.BooleanVar(value=False)
+        self._bill_filter_status = "全部"
+        self._generated_bill_id: int | None = None
+        self._live_after_id: str | None = None
         self.status_var = tk.StringVar(value="正在加载...")
         self.bill_footer_var = tk.StringVar(value="当前显示 0 条")
         self.result_meta_var = tk.StringVar(value="租金周期：—")
@@ -143,7 +150,7 @@ class BillingPage(ttk.Frame):
         ).pack(side="left")
         tk.Label(
             title_wrap,
-            text="选房源 → 填读数 → 预览核对 → 生成账单",
+            text="选房源 → 填读数，金额会马上算出来 → 核对后生成账单",
             bg=CARD,
             fg=MUTED,
             font=self.app.font_small,
@@ -170,79 +177,106 @@ class BillingPage(ttk.Frame):
             "<<ComboboxSelected>>", self._on_room_changed
         )
 
-        # 上期底数与收费标准参考条
-        info_strip = tk.Frame(
-            upper_inner,
-            bg=INFO_BG,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-        )
-        info_strip.pack(fill="x", pady=(12, 0))
-        info_rows = (
+        summary = tk.Frame(upper_inner, bg=INFO_BG)
+        summary.pack(fill="x", pady=(10, 0))
+        for column, (key, caption) in enumerate(
             (
-                ("last_water", "冷水底数"),
-                ("last_hot", "热水底数"),
-                ("last_electric", "电表底数"),
                 ("last_date", "上次抄表"),
-                ("hot_price", "热水单价"),
-            ),
-            (
-                ("water_price", "水费单价"),
-                ("electric_price", "电费单价"),
                 ("rent", "月租金"),
                 ("fixed", "固定杂费"),
-            ),
-        )
-        for row_index, row_specs in enumerate(info_rows):
-            if row_index > 0:
-                tk.Frame(info_strip, bg=BORDER, height=1).pack(
-                    fill="x", padx=10
-                )
-            info_row = tk.Frame(info_strip, bg=INFO_BG)
-            info_row.pack(fill="x", padx=4, pady=2)
-            for column in range(len(row_specs)):
-                info_row.grid_columnconfigure(
-                    column,
-                    weight=1,
-                    uniform=f"billing_info_{row_index}",
-                )
-            for column, (key, caption) in enumerate(row_specs):
-                self._make_info_cell(info_row, column, key, caption)
+            )
+        ):
+            summary.grid_columnconfigure(column, weight=1)
+            self._make_info_cell(summary, column, key, caption)
 
-        # 输入区：上置标签 + 宽大输入框，老人看字更清楚、输入更从容
         form = tk.Frame(upper_inner, bg=CARD)
-        form.pack(fill="x", pady=(12, 0))
-        input_rows = (
-            (
-                ("water", "本次冷水表读数", self.water_var),
-                ("hot", "本次热水表读数", self.hot_water_var),
-                ("electric", "本次电表读数", self.electric_var),
-                ("extra", "其他临时费用（元）", self.extra_fee_var),
-            ),
-            (
-                ("month", "账单月份（YYYY-MM）", self.bill_month_var),
-                ("due", "应交日期", self.due_date_var),
-                ("rent_start", "租金结算开始日", self.rent_start_var),
-                ("rent_end", "租金结算结束日", self.rent_end_var),
-            ),
+        form.pack(fill="x", pady=(10, 0))
+        headers = ("项目", "上期读数", "单价", "本次读数")
+        for column, text in enumerate(headers):
+            form.grid_columnconfigure(column, weight=1 if column == 3 else 0)
+            tk.Label(
+                form,
+                text=text,
+                bg=CARD,
+                fg=MUTED,
+                font=self.app.font_small_bold,
+                anchor="w",
+            ).grid(row=0, column=column, sticky="w", padx=(0, 12), pady=(0, 4))
+        meter_rows = (
+            ("冷水", "last_water", "water_price", "water", self.water_var),
+            ("热水", "last_hot", "hot_price", "hot", self.hot_water_var),
+            ("电表", "last_electric", "electric_price", "electric", self.electric_var),
         )
-        for row_index, row_specs in enumerate(input_rows):
-            form_row = tk.Frame(form, bg=CARD)
-            form_row.pack(fill="x", pady=(0, 8 if row_index == 0 else 0))
-            for column in range(len(row_specs)):
-                form_row.grid_columnconfigure(
-                    column,
-                    weight=1,
-                    uniform=f"billing_input_{row_index}",
-                )
-            for column, (key, caption, variable) in enumerate(row_specs):
-                self.entry_widgets[key] = self._make_input_field(
-                    form_row,
-                    column,
-                    caption,
-                    variable,
-                    last=(column == len(row_specs) - 1),
-                )
+        for row_index, (name, last_key, price_key, entry_key, variable) in enumerate(
+            meter_rows, start=1
+        ):
+            tk.Label(
+                form, text=name, bg=CARD, fg=TEXT, font=self.app.font_body_bold, anchor="w"
+            ).grid(row=row_index, column=0, sticky="w", padx=(0, 12), pady=3)
+            tk.Label(
+                form,
+                textvariable=self.info_vars[last_key],
+                bg=CARD,
+                fg=TEXT,
+                font=self.app.font_body,
+                anchor="w",
+            ).grid(row=row_index, column=1, sticky="w", padx=(0, 12))
+            tk.Label(
+                form,
+                textvariable=self.info_vars[price_key],
+                bg=CARD,
+                fg=TEXT,
+                font=self.app.font_body,
+                anchor="w",
+            ).grid(row=row_index, column=2, sticky="w", padx=(0, 12))
+            entry = ttk.Entry(form, textvariable=variable, width=16)
+            entry.grid(row=row_index, column=3, sticky="ew", pady=3)
+            entry.bind("<Return>", lambda _event: self.preview_bill())
+            entry.bind("<KeyRelease>", self._on_form_edited)
+            self.entry_widgets[entry_key] = entry
+            self.input_entries.append(entry)
+
+        date_row = tk.Frame(form, bg=CARD)
+        date_row.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        for column in range(5):
+            date_row.grid_columnconfigure(column, weight=1, uniform="billing_dates")
+        self.entry_widgets["extra"] = self._make_input_field(
+            date_row, 0, "其他临时费用（元）", self.extra_fee_var
+        )
+        self.entry_widgets["month"] = self._make_input_field(
+            date_row, 1, "账单月份", self.bill_month_var
+        )
+        month_nav = tk.Frame(date_row, bg=CARD)
+        month_nav.grid(row=1, column=1, sticky="w", pady=(2, 0))
+        ttk.Button(
+            month_nav,
+            text="上个月",
+            style="Ghost.TButton",
+            command=lambda: self._shift_bill_month(-1),
+        ).pack(side="left")
+        ttk.Button(
+            month_nav,
+            text="下个月",
+            style="Ghost.TButton",
+            command=lambda: self._shift_bill_month(1),
+        ).pack(side="left", padx=(6, 0))
+        self.entry_widgets["due"] = self._make_input_field(
+            date_row, 2, "应交日期", self.due_date_var
+        )
+        self.entry_widgets["rent_start"] = self._make_input_field(
+            date_row, 3, "租金开始日", self.rent_start_var
+        )
+        self.entry_widgets["rent_end"] = self._make_input_field(
+            date_row, 4, "租金结束日", self.rent_end_var, last=True
+        )
+        tk.Label(
+            form,
+            text="日期可写成 2026-1-2、2026/1/2 或 2026.1.2，保存时会整理成标准日期。",
+            bg=CARD,
+            fg=MUTED,
+            font=self.app.font_small,
+            anchor="w",
+        ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         # 汇总预览与出账按钮
         bottom = tk.Frame(upper_inner, bg=CARD)
@@ -293,7 +327,7 @@ class BillingPage(ttk.Frame):
         actions.pack(side="right", padx=(14, 0))
         self.preview_btn = ttk.Button(
             actions,
-            text="预览计算",
+            text="重新计算",
             style="Ghost.TButton",
             command=self.preview_bill,
         )
@@ -305,6 +339,45 @@ class BillingPage(ttk.Frame):
             command=self.generate_bill,
         )
         self.generate_btn.pack(side="left")
+
+        self.result_card = tk.Frame(
+            upper_inner,
+            bg=INFO_BG,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        self.result_card_var = tk.StringVar(value="")
+        tk.Label(
+            self.result_card,
+            textvariable=self.result_card_var,
+            bg=INFO_BG,
+            fg=TEXT,
+            font=self.app.font_body_bold,
+            anchor="w",
+            justify="left",
+        ).pack(side="left", fill="x", expand=True, padx=10, pady=8)
+        self.result_copy_btn = ttk.Button(
+            self.result_card,
+            text="复制微信账单",
+            style="Ghost.TButton",
+            command=self.copy_generated_bill,
+        )
+        self.result_copy_btn.pack(side="left", padx=(0, 8), pady=6)
+        self.result_print_btn = ttk.Button(
+            self.result_card,
+            text="打印收据",
+            style="Ghost.TButton",
+            command=self.print_generated_bill,
+        )
+        self.result_print_btn.pack(side="left", padx=(0, 8), pady=6)
+        self.result_next_btn = ttk.Button(
+            self.result_card,
+            text="继续下一间",
+            style="Primary.TButton",
+            command=self.focus_next_room,
+        )
+        self.result_next_btn.pack(side="left", padx=(0, 10), pady=6)
+        self.result_card.pack_forget()
 
         status_row = tk.Frame(upper_inner, bg=CARD)
         status_row.pack(fill="x", pady=(10, 0))
@@ -353,24 +426,48 @@ class BillingPage(ttk.Frame):
             font=self.app.font_section,
             anchor="w",
         ).pack(side="left")
-        tk.Label(
+        self._bill_filter_btns: dict[str, tk.Label] = {}
+        for status_val in ("全部", "未收", "已收"):
+            pill = tk.Label(
+                list_head,
+                text=status_val,
+                bg=CARD,
+                fg=TEXT,
+                font=self.app.font_small_bold,
+                padx=12,
+                pady=4,
+                cursor="hand2",
+                highlightbackground=BORDER,
+                highlightthickness=1,
+            )
+            pill.pack(side="left", padx=(12 if status_val == "全部" else 0, 6))
+            pill.bind("<Button-1>", lambda _e, s=status_val: self._set_bill_filter(s))
+            self._bill_filter_btns[status_val] = pill
+        self._refresh_bill_filter_pills()
+        tk.Checkbutton(
             list_head,
-            text="状态筛选",
+            text="只看当前房源",
+            variable=self.only_current_room_var,
+            command=self.refresh_bill_list,
             bg=CARD,
-            fg=MUTED,
+            fg=TEXT,
+            activebackground=CARD,
             font=self.app.font_small,
-        ).pack(side="left", padx=(18, 6))
-        self.filter_combo = ttk.Combobox(
-            list_head,
-            textvariable=self.filter_var,
-            values=("全部", "未收", "已收"),
-            state="readonly",
-            width=7,
+        ).pack(side="left", padx=(8, 0))
+        ttk.Entry(list_head, textvariable=self.bill_month_filter_var, width=9).pack(
+            side="left", padx=(10, 0)
         )
-        self.filter_combo.pack(side="left")
-        self.filter_combo.bind(
-            "<<ComboboxSelected>>", self._on_filter_changed
+        tk.Label(
+            list_head, text="月份", bg=CARD, fg=MUTED, font=self.app.font_small
+        ).pack(side="left", padx=(4, 0))
+        ttk.Entry(list_head, textvariable=self.bill_search_var, width=12).pack(
+            side="left", padx=(8, 0)
         )
+        tk.Label(
+            list_head, text="房号或租客", bg=CARD, fg=MUTED, font=self.app.font_small
+        ).pack(side="left", padx=(4, 0))
+        self.bill_month_filter_var.trace_add("write", lambda *_: self.refresh_bill_list())
+        self.bill_search_var.trace_add("write", lambda *_: self.refresh_bill_list())
 
         list_actions = tk.Frame(list_head, bg=CARD)
         list_actions.pack(side="right")
@@ -401,7 +498,7 @@ class BillingPage(ttk.Frame):
             style="Danger.TButton",
             command=self.delete_bill,
         )
-        self.delete_bill_btn.pack(side="left")
+        self.delete_bill_btn.pack(side="left", before=self.print_bill_btn)
 
         table_wrap = tk.Frame(
             lower_inner,
@@ -415,6 +512,7 @@ class BillingPage(ttk.Frame):
 
         columns = (
             ("room_no", "房号", 66, "center"),
+            ("tenant", "租客", 88, "w"),
             ("bill_month", "账单月份", 86, "center"),
             ("rent", "房租", 90, "e"),
             ("water", "冷水费", 80, "e"),
@@ -483,14 +581,14 @@ class BillingPage(ttk.Frame):
         ).pack(side="left")
         self.export_all_bills_btn = ttk.Button(
             footer,
-            text="导出全部账单(Excel/CSV)",
+            text="导出全部账单到表格",
             style="Ghost.TButton",
             command=self.export_all_bills_csv,
         )
         self.export_all_bills_btn.pack(side="right")
         self.export_bill_ics_btn = ttk.Button(
             footer,
-            text="导出该账单日历(.ics)",
+            text="导出这张账单的日历提醒",
             style="Ghost.TButton",
             command=self.export_selected_bill_ics,
         )
@@ -680,7 +778,7 @@ class BillingPage(ttk.Frame):
                 "info",
             )
         else:
-            self._set_status("填写本次读数后点击“预览计算”。", "info")
+            self._set_status("填写本次读数后，金额会马上算出来。", "info")
 
     def _resolve_pay_day(
         self, room: dict | None = None, *, lock: bool = False
@@ -706,10 +804,8 @@ class BillingPage(ttk.Frame):
 
     def _current_bill_month_or_none(self) -> str | None:
         raw = self.bill_month_var.get().strip()
-        if not ISO_MONTH_PATTERN.fullmatch(raw):
-            return None
         try:
-            return dt.datetime.strptime(raw, "%Y-%m").strftime("%Y-%m")
+            return parse_user_month(raw)
         except (ValueError, OverflowError):
             return None
 
@@ -775,12 +871,10 @@ class BillingPage(ttk.Frame):
         self.manage_readings_btn.pack_forget()
         if not has_room:
             return
-        if has_reading:
-            self.manage_readings_btn.pack(
-                side="right", padx=(8, 0)
-            )
-        else:
-            self.backfill_btn.pack(side="right", padx=(8, 0))
+        self.manage_readings_btn.pack(side="right", padx=(8, 0))
+        self.backfill_btn.pack(side="right", padx=(8, 0))
+        self.manage_readings_btn.state(["!disabled"] if has_reading else ["disabled"])
+        self.backfill_btn.state(["disabled"] if has_reading else ["!disabled"])
 
     def _on_backfill_reading(self) -> None:
         if self.current_room is None:
@@ -900,11 +994,41 @@ class BillingPage(ttk.Frame):
         self._load_room(room, reset_inputs=True)
 
     def _on_form_edited(self, _event: tk.Event | None = None) -> None:
-        if self._preview_shown:
+        self._schedule_live_calc()
+
+    def _schedule_live_calc(self) -> None:
+        if self._live_after_id is not None:
+            try:
+                self.after_cancel(self._live_after_id)
+            except tk.TclError:
+                pass
+        self._live_after_id = self.after(200, self._run_live_calc)
+
+    def _run_live_calc(self) -> None:
+        self._live_after_id = None
+        if not self._calc_enabled or self.current_room is None:
+            return
+        try:
+            data = self._calculate()
+        except Exception as exc:
             self._reset_preview()
-            self._set_status(
-                "参数已修改，请重新点击“预览计算”。", "info"
-            )
+            self._set_status(str(exc) or "还没算出来，请检查读数和日期。", "info")
+            return
+        self._apply_preview(data)
+
+    def _shift_bill_month(self, delta: int) -> None:
+        current = self._current_bill_month_or_none() or dt.date.today().strftime("%Y-%m")
+        year, month = (int(part) for part in current.split("-"))
+        month += delta
+        while month < 1:
+            month += 12
+            year -= 1
+        while month > 12:
+            month -= 12
+            year += 1
+        self.bill_month_var.set(f"{year:04d}-{month:02d}")
+        self._on_bill_month_edited()
+        self._schedule_live_calc()
 
     def _on_bill_month_edited(
         self, _event: tk.Event | None = None
@@ -916,16 +1040,13 @@ class BillingPage(ttk.Frame):
             self._reset_preview()
         if synced:
             self._set_status(
-                "账单月份已变更，已按该月重算应交日与租金周期；"
-                "请核对后重新预览。",
+                "账单月份已变更，已按该月重算应交日与租金周期。",
                 "info",
             )
+            self._schedule_live_calc()
         elif preview_was_shown:
-            # 月份文本未形成新的有效同步（例如仍在输入中），但仍应提示重预览。
             self._reset_preview()
-            self._set_status(
-                "参数已修改，请重新点击“预览计算”。", "info"
-            )
+            self._set_status("月份还没写完整，金额先不算。", "info")
 
     def _set_form_enabled(self, enabled: bool) -> None:
         self._calc_enabled = enabled
@@ -989,38 +1110,31 @@ class BillingPage(ttk.Frame):
     def _parse_bill_month(self) -> str:
         raw = self.bill_month_var.get().strip()
         if not raw:
-            raise ValueError("请填写账单月份（格式 YYYY-MM）。")
-        if not ISO_MONTH_PATTERN.fullmatch(raw):
-            raise ValueError("账单月份格式应为 YYYY-MM。")
+            raise ValueError("请填写账单月份，例如 2026-01 或 2026/1。")
         try:
-            parsed = dt.datetime.strptime(raw, "%Y-%m")
+            return parse_user_month(raw)
         except (ValueError, OverflowError):
-            raise ValueError("账单月份格式应为 YYYY-MM。") from None
-        return parsed.strftime("%Y-%m")
+            raise ValueError("账单月份看不懂，例如可以写 2026-01 或 2026/1。") from None
 
     def _parse_due_date(self) -> str:
         raw = self.due_date_var.get().strip()
         if not raw:
-            raise ValueError("请填写应交日期（格式 YYYY-MM-DD）。")
-        if not ISO_DATE_PATTERN.fullmatch(raw):
-            raise ValueError("应交日期格式应为 YYYY-MM-DD。")
+            raise ValueError("请填写应交日期，例如 2026-01-05 或 2026/1/5。")
         try:
-            return dt.date.fromisoformat(raw).isoformat()
+            return parse_user_date(raw).isoformat()
         except (ValueError, OverflowError):
-            raise ValueError("应交日期格式应为 YYYY-MM-DD。") from None
+            raise ValueError("应交日期看不懂，例如可以写 2026-01-05 或 2026/1/5。") from None
 
     def _parse_rent_date(
         self, variable: tk.StringVar, label: str
     ) -> str:
         raw = variable.get().strip()
         if not raw:
-            raise ValueError(f"请填写{label}（格式 YYYY-MM-DD）。")
-        if not ISO_DATE_PATTERN.fullmatch(raw):
-            raise ValueError(f"{label}格式应为 YYYY-MM-DD。")
+            raise ValueError(f"请填写{label}，例如 2026-01-05 或 2026/1/5。")
         try:
-            return dt.date.fromisoformat(raw).isoformat()
+            return parse_user_date(raw).isoformat()
         except (ValueError, OverflowError):
-            raise ValueError(f"{label}格式应为 YYYY-MM-DD。") from None
+            raise ValueError(f"{label}看不懂，例如可以写 2026-01-05 或 2026/1/5。") from None
 
     def _calculate(self) -> dict[str, Any]:
         if self.current_room is None:
@@ -1437,8 +1551,11 @@ class BillingPage(ttk.Frame):
 
         self._saving = False
         self._sync_calc_buttons()
+        self._bill_filter_status = "全部"
         self.filter_var.set("全部")
+        self._refresh_bill_filter_pills()
         self.refresh_bill_list(select_id=bill_id)
+        self._show_result_card(bill_id, room, data)
 
         self.water_var.set("")
         self.electric_var.set("")
@@ -1490,17 +1607,36 @@ class BillingPage(ttk.Frame):
                 except (TypeError, ValueError):
                     select_id = None
 
-        filter_text = self.filter_var.get()
+        filter_text = self.filter_var.get() or self._bill_filter_status
+        self._bill_filter_status = filter_text
         status = {
             "未收": db.BILL_STATUS_UNPAID,
             "已收": db.BILL_STATUS_PAID,
         }.get(filter_text)
+        room_id = None
+        if self.only_current_room_var.get() and self.current_room is not None:
+            room_id = int(self.current_room["id"])
+        month_raw = self.bill_month_filter_var.get().strip()
+        month_filter = ""
+        if month_raw:
+            try:
+                month_filter = parse_user_month(month_raw)
+            except (ValueError, OverflowError):
+                month_filter = month_raw
+        search = self.bill_search_var.get().strip().lower()
 
         try:
-            bills = db.list_bills(status=status)
+            bills = db.list_bills(room_id=room_id, status=status, bill_month=month_filter or None)
         except Exception as exc:
             self.bill_footer_var.set(f"读取账单失败：{exc}")
             return
+        if search:
+            bills = [
+                bill
+                for bill in bills
+                if search in str(bill.get("room_no") or "").lower()
+                or search in str(bill.get("tenant_name") or "").lower()
+            ]
 
         children = self.bill_tree.get_children()
         if children:
@@ -1526,6 +1662,7 @@ class BillingPage(ttk.Frame):
                 iid=str(bill_id),
                 values=(
                     str(bill.get("room_no") or ""),
+                    str(bill.get("tenant_name") or ""),
                     str(bill.get("bill_month") or ""),
                     money_text(bill.get("rent_amount")),
                     money_text(bill.get("water_fee")),
@@ -1577,6 +1714,88 @@ class BillingPage(ttk.Frame):
 
     def _on_filter_changed(self, _event: tk.Event | None = None) -> None:
         self.refresh_bill_list()
+
+    def _set_bill_filter(self, status: str) -> None:
+        self._bill_filter_status = status
+        self.filter_var.set(status)
+        self._refresh_bill_filter_pills()
+        self.refresh_bill_list()
+
+    def _refresh_bill_filter_pills(self) -> None:
+        current = self.filter_var.get()
+        for status, pill in self._bill_filter_btns.items():
+            active = status == current
+            pill.configure(
+                bg=PRIMARY if active else CARD,
+                fg="#ffffff" if active else TEXT,
+            )
+
+    def focus_bill(self, bill_id: int | None, room_id: int | None = None) -> None:
+        self._bill_filter_status = "全部"
+        self.filter_var.set("全部")
+        self._refresh_bill_filter_pills()
+        self.only_current_room_var.set(False)
+        self.bill_search_var.set("")
+        self.bill_month_filter_var.set("")
+        if room_id is not None:
+            self._select_room_id(room_id)
+        self.refresh_bill_list(select_id=bill_id)
+
+    def focus_room(self, room_id: int) -> None:
+        self._select_room_id(room_id)
+        if "water" in self.entry_widgets:
+            self.entry_widgets["water"].focus_set()
+
+    def show_room_bills(self, room_id: int) -> None:
+        self._select_room_id(room_id)
+        self.only_current_room_var.set(True)
+        self.refresh_bill_list()
+
+    def _select_room_id(self, room_id: int) -> None:
+        self.refresh_room_choices()
+        for label, room in self.room_by_label.items():
+            if int(room["id"]) == int(room_id):
+                self.room_choice_var.set(label)
+                self._load_room(room, reset_inputs=True)
+                return
+
+    def _show_result_card(self, bill_id: int | None, room: dict, data: dict) -> None:
+        self._generated_bill_id = bill_id
+        self.result_card_var.set(
+            f"已生成 {room.get('room_no')} {chinese_month_text(data['bill_month'])}账单，"
+            f"合计 {money_text(data['total'])}。"
+        )
+        self.result_card.pack(fill="x", pady=(8, 0), before=self.status_label.master)
+
+    def copy_generated_bill(self) -> None:
+        if self._generated_bill_id is None:
+            return
+        self.bill_tree.selection_set(str(self._generated_bill_id))
+        self.copy_bill()
+
+    def print_generated_bill(self) -> None:
+        if self._generated_bill_id is None:
+            return
+        self.bill_tree.selection_set(str(self._generated_bill_id))
+        self.print_selected_bill()
+
+    def focus_next_room(self) -> None:
+        labels = list(self.room_by_label.keys())
+        if not labels:
+            return
+        current = self.room_choice_var.get()
+        try:
+            index = labels.index(current)
+        except ValueError:
+            index = -1
+        next_label = labels[(index + 1) % len(labels)]
+        self.room_choice_var.set(next_label)
+        room = self.room_by_label.get(next_label)
+        if room is not None:
+            self._load_room(room, reset_inputs=True)
+        self.result_card.pack_forget()
+        if "water" in self.entry_widgets:
+            self.entry_widgets["water"].focus_set()
 
     def _selected_bill_id(self) -> int | None:
         selection = self.bill_tree.selection()
@@ -1672,28 +1891,30 @@ class BillingPage(ttk.Frame):
             usage: Any,
             unit: str,
             fee: Any,
+            unit_price: Any,
         ) -> list[str]:
+            price_text = f"，单价 {money_text(unit_price)}/{unit}"
             if previous is None and current is None:
                 return [
-                    f"{label}：未抄表（{money_text(fee)}）",
+                    f"{label}：未抄表（{money_text(fee)}）{price_text}",
                     f"{fee_label}：{money_text(fee)}",
                 ]
             if previous is None:
                 return [
                     f"{label}：首次底数 {qty_text(current)}"
-                    f"（本期用量 0 {unit}，不计费）",
+                    f"（本期用量 0 {unit}，不计费）{price_text}",
                     f"{fee_label}：{money_text(fee)}",
                 ]
             if current is None:
                 return [
                     f"{label}：读数不完整（上期 {qty_text(previous)}，"
-                    "本期不计费）",
+                    f"本期不计费）{price_text}",
                     f"{fee_label}：{money_text(fee)}",
                 ]
             return [
                 f"{label}（上期 → 本期）："
                 f"{qty_text(previous)} → {qty_text(current)}"
-                f"（用量 {qty_text(usage)} {unit}）",
+                f"（用量 {qty_text(usage)} {unit}）{price_text}",
                 f"{fee_label}：{money_text(fee)}",
             ]
 
@@ -1706,19 +1927,25 @@ class BillingPage(ttk.Frame):
                 bill.get("water_usage"),
                 "吨",
                 bill.get("water_fee"),
+                room.get("water_price"),
             )
         )
-        lines.extend(
-            utility_lines(
-                "热水表",
-                "热水费",
-                bill.get("prev_hot_water_reading"),
-                bill.get("current_hot_water_reading"),
-                bill.get("hot_water_usage"),
-                "吨",
-                bill.get("hot_water_fee"),
+        hot_prev = bill.get("prev_hot_water_reading")
+        hot_cur = bill.get("current_hot_water_reading")
+        hot_fee = bill.get("hot_water_fee") or 0
+        if not (hot_prev is None and hot_cur is None and float(hot_fee) == 0):
+            lines.extend(
+                utility_lines(
+                    "热水表",
+                    "热水费",
+                    hot_prev,
+                    hot_cur,
+                    bill.get("hot_water_usage"),
+                    "吨",
+                    hot_fee,
+                    room.get("hot_water_price"),
+                )
             )
-        )
         lines.extend(
             utility_lines(
                 "电表",
@@ -1728,6 +1955,7 @@ class BillingPage(ttk.Frame):
                 bill.get("electric_usage"),
                 "度",
                 bill.get("electric_fee"),
+                room.get("electric_price"),
             )
         )
         lines.append(f"杂费：{money_text(bill.get('other_fee'))}")
@@ -1739,7 +1967,6 @@ class BillingPage(ttk.Frame):
             lines.append(
                 f"收款状态：已收（实收日期：{paid_date}）"
             )
-            lines.append("收款人签章/确认：请收款人签字或盖章确认。")
         else:
             lines.append("收款状态：未收")
         lines.append("请核对，谢谢！")
@@ -1759,12 +1986,9 @@ class BillingPage(ttk.Frame):
                 "复制失败", f"无法写入剪贴板：\n{exc}", parent=self
             )
             return
-        self._set_status("微信账单文本已复制到剪贴板。", "success")
-        messagebox.showinfo(
-            "已复制",
-            "微信账单文本已复制到剪贴板。",
-            parent=self,
-        )
+        self._set_status("已复制，可以直接粘贴到微信。", "success")
+        self.copy_bill_btn.configure(text="已复制")
+        self.after(1600, lambda: self.copy_bill_btn.configure(text="复制微信账单"))
 
     def print_selected_bill(self) -> None:
         bill, room = self._get_selected_bill_and_room()

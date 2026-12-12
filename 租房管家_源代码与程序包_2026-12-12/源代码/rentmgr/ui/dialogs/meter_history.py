@@ -75,7 +75,7 @@ class MeterHistoryDialog(tk.Toplevel):
             text=f"房号 {room_no} · {tenant} · 删除或修改后出账页会立即刷新",
             bg=BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + getattr(getattr(self.master, "app", self.master), "font_scale_offset", 0))),
             anchor="w",
         ).pack(anchor="w", pady=(3, 0))
 
@@ -135,7 +135,7 @@ class MeterHistoryDialog(tk.Toplevel):
             text="提示：可随时新增或修正任一项读数。",
             bg=BG,
             fg=MUTED,
-            font=(self.family, 9),
+            font=(self.family, max(10, 9 + getattr(getattr(self.master, "app", self.master), "font_scale_offset", 0))),
             anchor="w",
         ).pack(side="left")
         ttk.Button(
