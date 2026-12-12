@@ -340,9 +340,19 @@ def update_bill(bill_id: int, **fields: Any) -> bool:
 
 
 def delete_bill(bill_id: int) -> bool:
-    """删除账单，返回是否命中记录。"""
+    """删除未收账单，返回是否命中记录。已收账单拒绝删除。"""
     bill_id = _norm_id(bill_id, "bill_id")
     with get_connection() as conn:
+        row = conn.execute(
+            "SELECT status FROM bills WHERE id = ?", (bill_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        if str(row["status"]) == BILL_STATUS_PAID:
+            raise ValueError(
+                "已收账单不能删除，以免对账记录丢失。"
+                "若标错了，请等后续「撤销已收」功能，或先核对后再处理。"
+            )
         cursor = conn.execute("DELETE FROM bills WHERE id = ?", (bill_id,))
         return cursor.rowcount > 0
 

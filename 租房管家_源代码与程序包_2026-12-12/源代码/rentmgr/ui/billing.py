@@ -1984,6 +1984,13 @@ class BillingPage(ttk.Frame):
         bill, room = self._get_selected_bill_and_room()
         if bill is None or room is None:
             return
+        if str(bill.get("status") or "") == db.BILL_STATUS_PAID:
+            messagebox.showwarning(
+                "不能删除已收账单",
+                "已收账单不能删除，以免对账记录丢失。",
+                parent=self,
+            )
+            return
         bill_id = int(bill["id"])
         month_cn = chinese_month_text(bill.get("bill_month"))
         linked_reading = self._matching_latest_reading(

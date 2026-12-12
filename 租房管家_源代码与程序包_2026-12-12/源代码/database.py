@@ -13,8 +13,9 @@
 
 设计约定
 --------
-* 数据库文件默认位于程序目录下的 ``rent.db``：源码运行时是本项目目录，
-  使用 PyInstaller 打包后是 ``.exe`` 所在目录，不会写入临时解压目录。
+* 数据库文件默认位于用户文档目录下的 ``租房管家数据/rent.db``。
+  若旧位置（源码目录或 exe 目录）仍有库，启动时做一次校验迁移，旧文件改名保留。
+  通知配置、印章仍在程序目录。不会写入临时解压目录。
 * 所有日期以 ``YYYY-MM-DD`` 文本存储，账单月份以 ``YYYY-MM`` 文本存储，
   因此可以直接用字符串做大小比较。
 * 金额使用 REAL 存储（不改 schema），计算层统一用 ``Decimal``，
@@ -62,11 +63,21 @@ from rentmgr.db.connection_paths import (
     _application_dir,
     _lock_path_for_db,
     _resolve_db_path,
+    preferred_data_dir,
+    preferred_db_path,
 )
+from rentmgr.db.datadir import prepare_data_home
 from rentmgr.db.errors import (
+    DataHomeConflictError,
     DatabaseIntegrityError,
     InstanceLockError,
     SchemaTooNewError,
+    UpgradeBackupError,
+)
+from rentmgr.services.safety import (
+    export_database_backup,
+    restore_database_from_backup,
+    rotate_shutdown_backups,
 )
 from rentmgr.db.lock import InstanceLock, acquire_instance_lock
 from rentmgr.db.schema import (
@@ -153,8 +164,10 @@ from rentmgr.repos.common import _fetch_all, _fetch_one, _require_room
 from rentmgr.repos.rooms import (
     _norm_room_values,
     add_room,
+    deactivate_room,
     delete_room,
     get_room,
+    room_history_counts,
     get_room_by_no,
     list_rooms,
     update_room,
@@ -988,7 +1001,12 @@ def _run_self_test() -> int:
                     for row in gap_warnings["upcoming_pay_rooms"]
                 ),
             )
-            delete_room(room_gap)
+            try:
+                delete_room(room_gap)
+                gap_delete_blocked = False
+            except ValueError:
+                gap_delete_blocked = True
+            check("有账单的房源拒绝直接删除", gap_delete_blocked)
 
             aligned = align_pay_day_to_month("2027-01", 15)
             period = default_rent_period_for_pay_day("2027-01", 15)
@@ -1046,7 +1064,12 @@ def _run_self_test() -> int:
                 )
                 == [],
             )
-            delete_room(overlap_room)
+            try:
+                delete_room(overlap_room)
+                overlap_delete_blocked = False
+            except ValueError:
+                overlap_delete_blocked = True
+            check("周期用例房源有账单时拒绝删除", overlap_delete_blocked)
 
             # 已过交租日、已过期合同仍须保留在预警中，days_left 允许负数。
             room_c = add_room(
@@ -1081,7 +1104,7 @@ def _run_self_test() -> int:
                 )
                 and any(row["room_no"] == "101" for row in past_contract),
             )
-            delete_room(room_c)
+            check("无历史房源可删除", delete_room(room_c) is True)
 
             # V4：无初始读数直接出账、仅电表底数、三项独立查询。
             room_d = add_room(
@@ -1174,7 +1197,12 @@ def _run_self_test() -> int:
             except ValueError:
                 all_none_blocked = True
             check("拒绝三项读数全为 None 的空抄表", all_none_blocked)
-            delete_room(room_d)
+            try:
+                delete_room(room_d)
+                meter_delete_blocked = False
+            except ValueError:
+                meter_delete_blocked = True
+            check("有抄表记录的房源拒绝直接删除", meter_delete_blocked)
 
             updated_bill = update_bill(bill_a, other_fee=80)
             bill_a_now = get_bill(bill_a) or {}
@@ -1254,7 +1282,12 @@ def _run_self_test() -> int:
                     "SELECT COUNT(*) FROM meter_readings"
                 ).fetchone()[0]
                 bill_count = conn.execute("SELECT COUNT(*) FROM bills").fetchone()[0]
-            check("删除房源", delete_room(room_b) is True)
+            try:
+                delete_room(room_b)
+                history_delete_blocked = False
+            except ValueError:
+                history_delete_blocked = True
+            check("有历史的房源拒绝删除", history_delete_blocked)
             with get_connection() as conn:
                 reading_count_after = conn.execute(
                     "SELECT COUNT(*) FROM meter_readings"
@@ -1263,11 +1296,20 @@ def _run_self_test() -> int:
                     "SELECT COUNT(*) FROM bills"
                 ).fetchone()[0]
             check(
-                "级联删除该房源的抄表与账单",
-                reading_count_after == reading_count - 1
-                and bill_count_after == bill_count - 1,
+                "拒绝删除后抄表与账单仍在",
+                reading_count_after == reading_count
+                and bill_count_after == bill_count
+                and get_room(room_b) is not None,
             )
-            check("查询不存在的房源返回 None", get_room(room_b) is None)
+            check("停用房源后变为空置", deactivate_room(room_b) is True)
+            check(
+                "停用后历史账单仍在",
+                get_bill(bill_a) is not None
+                and (get_room(room_b) or {}).get("status") == ROOM_STATUS_VACANT,
+            )
+            empty_room = add_room(room_no="空房可删", monthly_rent=0)
+            check("无历史空房可删除", delete_room(empty_room) is True)
+            check("查询已删空房返回 None", get_room(empty_room) is None)
             check("删除不存在房源返回 False", delete_room(999999) is False)
     except Exception:
         print("\n[失败] 自检未通过：")
@@ -1297,6 +1339,16 @@ __all__ = [
     "SchemaTooNewError",
     "DatabaseIntegrityError",
     "InstanceLockError",
+    "DataHomeConflictError",
+    "UpgradeBackupError",
+    "prepare_data_home",
+    "preferred_data_dir",
+    "preferred_db_path",
+    "export_database_backup",
+    "restore_database_from_backup",
+    "rotate_shutdown_backups",
+    "room_history_counts",
+    "deactivate_room",
     "InstanceLock",
     "acquire_instance_lock",
     "find_recent_backups",

@@ -304,6 +304,17 @@ class GuiBillingFlowTests(unittest.TestCase):
         self.assertIn(self.app_main.money_text(total), billing.bill_footer_var.get())
         self.assertEqual(len(billing.bill_tree.get_children()), len(all_bills))
 
+        # 8) 有账单的房源不能物理删除，停用后账单仍在
+        room_id = int(room["id"])
+        with self.assertRaises(ValueError):
+            self.db.delete_room(room_id)
+        self.assertTrue(self.db.deactivate_room(room_id))
+        self.assertEqual(
+            (self.db.get_room(room_id) or {}).get("status"),
+            self.db.ROOM_STATUS_VACANT,
+        )
+        self.assertGreaterEqual(len(self.db.list_bills(room_id=room_id)), 1)
+
 
 def main() -> int:
     if not _GUI_AVAILABLE:

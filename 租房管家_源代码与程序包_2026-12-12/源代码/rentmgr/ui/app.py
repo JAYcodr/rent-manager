@@ -9,8 +9,8 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+from tkinter import filedialog, font as tkfont
+from tkinter import messagebox, simpledialog, ttk
 from typing import Any, Callable
 
 import database as db
@@ -82,6 +82,7 @@ class RentApp(tk.Tk):
         except Exception:
             self._notify_runtime_note = "通知配置读取失败"
         self._setup_window()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._setup_fonts()
         self._setup_styles()
         self._build_ui()
@@ -557,6 +558,40 @@ class RentApp(tk.Tk):
             highlightbackground=BORDER,
             highlightthickness=1,
         )
+        self.restore_nav_btn = tk.Label(
+            right_tools,
+            text="从备份恢复",
+            bg=SURFACE,
+            fg=TEXT,
+            font=self.font_small_bold,
+            padx=12,
+            pady=7,
+            cursor="hand2",
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        self.restore_nav_btn.pack(side="right", padx=(0, 10))
+        self.restore_nav_btn.bind(
+            "<Button-1>", lambda _e: self._on_restore_backup()
+        )
+
+        self.backup_nav_btn = tk.Label(
+            right_tools,
+            text="备份数据",
+            bg=SURFACE,
+            fg=TEXT,
+            font=self.font_small_bold,
+            padx=12,
+            pady=7,
+            cursor="hand2",
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        self.backup_nav_btn.pack(side="right", padx=(0, 10))
+        self.backup_nav_btn.bind(
+            "<Button-1>", lambda _e: self._on_backup_data()
+        )
+
         self.font_toggle_btn.pack(side="right", padx=(0, 10))
         self.font_toggle_btn.bind(
             "<Button-1>", lambda _e: self.toggle_large_font()
@@ -1026,7 +1061,7 @@ class RentApp(tk.Tk):
         self.edit_room_btn.pack(side="left", padx=(0, 8))
         self.delete_room_btn = ttk.Button(
             actions,
-            text="删除房源",
+            text="停用/删除",
             style="Danger.TButton",
             command=self._on_delete_room,
         )
@@ -1664,14 +1699,53 @@ class RentApp(tk.Tk):
         tenant = (room.get("tenant_name") or "").strip()
         if tenant:
             label = f"{label}（{tenant}）"
-        confirmed = messagebox.askyesno(
-            "确认删除房源",
-            f"确定要删除房源 {label} 吗？\n\n"
-            "该房源的抄表记录和账单也会一并删除，操作不可撤销。",
-            icon="warning",
+        try:
+            history = db.room_history_counts(room_id)
+        except Exception as exc:
+            messagebox.showerror(
+                "读取失败", f"无法检查该房源的历史记录：\n{exc}", parent=self
+            )
+            return
+
+        if history["bills"] or history["meters"]:
+            confirmed = messagebox.askyesno(
+                "停用房源",
+                f"房源 {label} 已有 {history['bills']} 笔账单、"
+                f"{history['meters']} 条抄表。\n\n"
+                "为避免历史账被清空，不能直接删除。\n"
+                "是否停用这套房？停用后变为空置，旧账仍保留。",
+                icon="warning",
+                parent=self,
+            )
+            if not confirmed:
+                return
+            try:
+                updated = db.deactivate_room(room_id)
+            except Exception as exc:
+                messagebox.showerror(
+                    "停用失败", f"无法停用房源：\n{exc}", parent=self
+                )
+                return
+            if not updated:
+                messagebox.showwarning(
+                    "房源不存在", "该房源可能已被删除。", parent=self
+                )
+            self.refresh_all()
+            self.room_tree.focus_set()
+            return
+
+        typed = simpledialog.askstring(
+            "确认删除空房",
+            f"这套房还没有账单和抄表。\n"
+            f"请输入房号 {room.get('room_no')} 以确认删除：",
             parent=self,
         )
-        if not confirmed:
+        if typed is None:
+            return
+        if typed.strip() != str(room.get("room_no") or "").strip():
+            messagebox.showwarning(
+                "未删除", "输入的房号不一致，已取消删除。", parent=self
+            )
             return
 
         try:
@@ -1687,6 +1761,75 @@ class RentApp(tk.Tk):
             )
         self.refresh_all()
         self.room_tree.focus_set()
+
+    def _on_backup_data(self) -> None:
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = filedialog.asksaveasfilename(
+            parent=self,
+            title="备份房租数据",
+            defaultextension=".bak",
+            initialfile=f"rent-backup-{stamp}.bak",
+            filetypes=(("备份文件", "*.bak"), ("数据库", "*.db"), ("全部", "*.*")),
+        )
+        if not path:
+            return
+        try:
+            saved = db.export_database_backup(path)
+        except Exception as exc:
+            messagebox.showerror("备份失败", f"无法写出备份：\n{exc}", parent=self)
+            return
+        messagebox.showinfo(
+            "备份完成",
+            f"房租数据已备份到：\n{saved}\n\n"
+            "备份不含手机通知授权码。请把文件另存到 U 盘或其他安全位置。",
+            parent=self,
+        )
+
+    def _on_restore_backup(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="选择要恢复的备份",
+            filetypes=(("备份文件", "*.bak"), ("数据库", "*.db"), ("全部", "*.*")),
+        )
+        if not path:
+            return
+        confirmed = messagebox.askyesno(
+            "确认恢复",
+            "恢复会用备份替换当前全部房租数据。\n"
+            "程序会先把当前数据另存一份，再写入备份。\n\n"
+            "确定继续吗？",
+            icon="warning",
+            parent=self,
+        )
+        if not confirmed:
+            return
+        try:
+            db.restore_database_from_backup(path)
+        except Exception as exc:
+            messagebox.showerror(
+                "恢复失败",
+                f"未能恢复。当前数据未被这份备份替换成功时，请先不要继续录入。\n\n{exc}",
+                parent=self,
+            )
+            return
+        self.refresh_all()
+        messagebox.showinfo(
+            "恢复完成",
+            "已按备份恢复。请核对方源和账单金额是否正确。",
+            parent=self,
+        )
+
+    def _on_close(self) -> None:
+        try:
+            db.rotate_shutdown_backups()
+        except Exception as exc:
+            messagebox.showwarning(
+                "关闭前备份未完成",
+                f"这次自动备份没有成功，当前房租数据仍在原处。\n"
+                f"建议点右上角「备份数据」另存一份后再关。\n\n{exc}",
+                parent=self,
+            )
+        self.destroy()
 
     def _on_export_room_ics(self) -> None:
         room_id = self._selected_room_id()

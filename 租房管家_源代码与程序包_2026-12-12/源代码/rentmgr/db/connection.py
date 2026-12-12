@@ -9,7 +9,11 @@ from typing import Iterator
 
 from rentmgr.db.backup import _backup_db_before_upgrade, _format_backup_hint, assert_database_integrity
 from rentmgr.db.connection_paths import _BUSY_TIMEOUT_MS, _resolve_db_path
-from rentmgr.db.errors import DatabaseIntegrityError, SchemaTooNewError
+from rentmgr.db.errors import (
+    DatabaseIntegrityError,
+    SchemaTooNewError,
+    UpgradeBackupError,
+)
 from rentmgr.db.schema import _SCHEMA_VERSION, _assert_schema_version_supported, _create_schema
 
 
@@ -40,7 +44,13 @@ def get_connection(
         if 0 < version < _SCHEMA_VERSION:
             # 红线：结构升级前先完整备份。backup API 另开源连接读取，
             # 不依赖 shutil，也不在每次普通访问时额外 peek 建连。
-            _backup_db_before_upgrade(path, version)
+            backup_path = _backup_db_before_upgrade(path, version)
+            if not backup_path:
+                raise UpgradeBackupError(
+                    "升级前备份失败，已停止改写数据库，以免升级后无法恢复。\n"
+                    f"数据库：{path}\n"
+                    "请确认磁盘空间和目录可写后重试。程序不会在无备份时升级。"
+                )
         _create_schema(conn)
         yield conn
         conn.commit()
@@ -57,7 +67,7 @@ def init_db(db_path: str | os.PathLike[str] | None = None) -> str:
     try:
         with get_connection(path) as conn:
             assert_database_integrity(conn, path)
-    except (SchemaTooNewError, DatabaseIntegrityError):
+    except (SchemaTooNewError, DatabaseIntegrityError, UpgradeBackupError):
         raise
     except sqlite3.Error as exc:
         # 文件头损坏等会导致无法执行 PRAGMA；同样给出 .bak 指引，不自动覆盖。

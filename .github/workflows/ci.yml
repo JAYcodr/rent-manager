@@ -101,6 +101,15 @@ jobs:
             python test_flow_redlines.py
           fi
 
+      - name: Run P1 safety tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p1_safety.py
+          else
+            python test_p1_safety.py
+          fi
+
       - name: Run GUI billing flow tests
         shell: bash
         run: |
@@ -125,7 +134,7 @@ jobs:
       - name: Import rentmgr facade smoke
         shell: bash
         run: |
-          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 5; print('rentmgr OK', database.DB_FILENAME)"
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 5; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
 
   # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
   pyinstaller-smoke:

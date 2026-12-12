@@ -21,7 +21,10 @@ _BUSY_TIMEOUT_MS = 10_000
 
 
 def _application_dir() -> str:
-    """返回数据文件所在目录：源码运行时是项目目录，打包后是 exe 目录。"""
+    """返回程序目录：源码运行时是项目目录，打包后是 exe 目录。
+
+    通知配置、印章、界面偏好仍放这里。业务库默认改到文档目录。
+    """
     if getattr(sys, "frozen", False):
         executable = getattr(sys, "executable", "")
         if executable:
@@ -30,8 +33,34 @@ def _application_dir() -> str:
     return str(Path(__file__).resolve().parents[2])
 
 
+def _documents_dir() -> str:
+    """用户文档目录。Windows 走系统「文档」文件夹，避免中文系统路径不一致。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_PERSONAL = 5
+            result = ctypes.windll.shell32.SHGetFolderPathW(  # type: ignore[attr-defined]
+                None, 5, None, 0, buf
+            )
+            if int(result) == 0 and buf.value:
+                return buf.value
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def preferred_data_dir() -> str:
+    return os.path.join(_documents_dir(), "租房管家数据")
+
+
+def preferred_db_path() -> str:
+    return os.path.join(preferred_data_dir(), DB_FILENAME)
+
+
 APP_DIR = _application_dir()
-_DEFAULT_DB_PATH = os.path.join(APP_DIR, DB_FILENAME)
+_DEFAULT_DB_PATH = preferred_db_path()
 
 
 def _current_db_path() -> str:

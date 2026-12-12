@@ -160,9 +160,56 @@ def update_room(room_id: int, **fields: Any) -> bool:
         return cursor.rowcount > 0
 
 
-def delete_room(room_id: int) -> bool:
-    """删除房源及其全部抄表记录、账单（外键级联），返回是否命中记录。"""
+def room_history_counts(room_id: int) -> dict[str, int]:
+    """返回该房源的账单数与抄表数，供删除护栏使用。"""
     room_id = _norm_id(room_id, "room_id")
     with get_connection() as conn:
+        bills = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM bills WHERE room_id = ?", (room_id,)
+            ).fetchone()[0]
+        )
+        meters = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM meter_readings WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()[0]
+        )
+    return {"bills": bills, "meters": meters}
+
+
+def deactivate_room(room_id: int) -> bool:
+    """停用房源：改为空置，保留历史账单与抄表。"""
+    return update_room(room_id, status="空置")
+
+
+def delete_room(room_id: int) -> bool:
+    """删除尚无账单、尚无抄表的空房源。
+
+    有历史时拒绝删除，避免外键级联清空账单。请改用 ``deactivate_room``。
+    """
+    room_id = _norm_id(room_id, "room_id")
+    with get_connection() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM rooms WHERE id = ?", (room_id,)
+        ).fetchone()
+        if exists is None:
+            return False
+        bills = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM bills WHERE room_id = ?", (room_id,)
+            ).fetchone()[0]
+        )
+        meters = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM meter_readings WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()[0]
+        )
+        if bills or meters:
+            raise ValueError(
+                "这套房已有账单或抄表记录，不能直接删除，以免历史账被清空。"
+                "请改用「停用」，房间会变为空置，旧账仍保留。"
+            )
         cursor = conn.execute("DELETE FROM rooms WHERE id = ?", (room_id,))
         return cursor.rowcount > 0
