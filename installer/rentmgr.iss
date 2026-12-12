@@ -62,7 +62,10 @@ Source: "..\docs\使用说明.txt"; DestDir: "{app}\docs"; Flags: ignoreversion
 ; 离线 WebView2 standalone 安装器：不压缩（本身已是压缩包），安装时解压到临时目录。
 Source: "vendor\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall nocompression
 
+Source: "..\docs\RentManager-Guide.pdf"; DestDir: "{app}\docs"; DestName: "租房管家使用说明书.pdf"; Flags: ignoreversion
+
 [Icons]
+Name: "{group}\租房管家使用说明书"; Filename: "{app}\docs\租房管家使用说明书.pdf"; Tasks: startmenu
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: startmenu
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; Tasks: startmenu
 Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon

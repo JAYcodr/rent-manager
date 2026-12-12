@@ -37,6 +37,7 @@ python -m PyInstaller --noconfirm --clean installer\desktop.spec
 if errorlevel 1 goto :failed
 
 if not exist "dist\租房管家_桌面版\租房管家.exe" goto :failed
+copy /Y "docs\RentManager-Guide.pdf" "dist\租房管家_桌面版\租房管家使用说明书.pdf" >nul || exit /b 1
 if exist "README.txt" copy /Y "README.txt" "dist\租房管家_桌面版\README.txt" >nul
 if exist "notify_config.example.json" copy /Y "notify_config.example.json" "dist\租房管家_桌面版\notify_config.example.json" >nul
 

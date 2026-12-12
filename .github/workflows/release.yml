@@ -145,6 +145,7 @@ jobs:
           if (Test-Path "notify_config.example.json") {
             Copy-Item -Force "notify_config.example.json" (Join-Path $dir "notify_config.example.json")
           }
+          Copy-Item -Force "docs/RentManager-Guide.pdf" (Join-Path $dir "租房管家使用说明书.pdf")
           if (-not (Test-Path $dst)) {
             throw "缺少桌面端产物：$dst"
           }
@@ -280,7 +281,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: 租房管家 ${{ github.ref_name }}
-          files: dist/installer/*.exe
+          files: |
+            dist/installer/*.exe
+            docs/RentManager-Guide.pdf
+          body: |
+            Windows 10 / 11 x64 请下载 RentManager-Setup 安装程序，支持离线安装。升级前请先导出账本备份。
+            图文说明书 RentManager-Guide.pdf 可单独下载，安装后也可从开始菜单打开。
+
+            本版新增简洁收租本、自定义租期、延期收款及单笔撤回。手机通知支持大字清单和每 7 天提醒。
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
