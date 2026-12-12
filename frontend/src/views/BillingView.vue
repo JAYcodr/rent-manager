@@ -17,8 +17,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   createBill: [payload: Record<string, unknown>, copyWechat: boolean]
   batchBilling: [month: string]
+  monthChange: [month: string]
   openCollect: [bill: BillItem]
   undoPayment: [billId: number]
+  deleteBill: [bill: BillItem]
+  printBill: [billId: number]
   copyWechat: [billId: number]
   exportExcel: [month: string]
 }>()
@@ -80,6 +83,37 @@ watch(
   },
   { immediate: true }
 )
+
+watch(
+  () => props.currentMonth,
+  (m) => {
+    if (m && m !== billMonth.value) {
+      billMonth.value = m
+    }
+  }
+)
+
+watch(billMonth, (m) => {
+  if (m && /^\d{4}-\d{2}$/.test(m) && m !== props.currentMonth) {
+    emit('monthChange', m)
+  }
+})
+
+const meterRegressionMsg = computed(() => {
+  const r = currentRoom.value
+  if (!r) return ''
+  const errs: string[] = []
+  if (r.cold_reading !== null && (Number(coldReading.value) || 0) < r.cold_reading) {
+    errs.push(`冷水表本次读数（${coldReading.value}）小于上期底数（${r.cold_reading}）`)
+  }
+  if (r.hot_reading !== null && (Number(hotReading.value) || 0) < r.hot_reading) {
+    errs.push(`热水表本次读数（${hotReading.value}）小于上期底数（${r.hot_reading}）`)
+  }
+  if (!elecSwapped.value && r.elec_reading !== null && (Number(elecReading.value) || 0) < r.elec_reading) {
+    errs.push(`电表本次读数（${elecReading.value}）小于上期底数（${r.elec_reading}），若换过电表请勾选下方换表选项`)
+  }
+  return errs.join('；')
+})
 
 function onRoomSelectChange() {
   syncRoomDefaults(currentRoom.value)
@@ -190,7 +224,7 @@ function submitBill(copyWechat: boolean) {
           <div class="panel-title"><AppIcon name="pen" />第一步：选房间、填读数</div>
           <select v-model="selectedRoomNo" class="select-inline" @change="onRoomSelectChange">
             <option v-for="r in occupiedRooms" :key="r.id" :value="r.room_no">
-              {{ r.room_no }} 室 · {{ r.tenant_name }}（{{ r.pay_cycle_label }}）
+              {{ r.room_no }} 室 · {{ r.tenant_name }}（{{ r.pay_cycle_label }}）{{ r.billed_this_month ? ' · 已出账' : '' }}
             </option>
           </select>
         </div>
@@ -312,11 +346,28 @@ function submitBill(copyWechat: boolean) {
           <div class="receipt-payee">收款人：{{ receiptPrefs.payee_name || '房东' }}</div>
         </div>
 
+        <div v-if="meterRegressionMsg" class="note note--amber" style="margin-top: var(--s-3); color: var(--red-700)">
+          <AppIcon name="alert" />
+          <span>{{ meterRegressionMsg }}</span>
+        </div>
+
         <div class="receipt-actions">
-          <button type="button" class="btn btn-primary btn-lg btn-block" @click="submitBill(true)">
+          <button
+            type="button"
+            class="btn btn-primary btn-lg btn-block"
+            :disabled="Boolean(meterRegressionMsg)"
+            @click="submitBill(true)"
+          >
             <AppIcon name="check" />确认生成账单并复制微信通知
           </button>
-          <button type="button" class="btn btn-block" @click="submitBill(false)">仅保存账单</button>
+          <button
+            type="button"
+            class="btn btn-block"
+            :disabled="Boolean(meterRegressionMsg)"
+            @click="submitBill(false)"
+          >
+            仅保存账单
+          </button>
         </div>
         <div class="receipt-note">生成后可在下方「最近账单记录」里补录或撤回收款</div>
       </div>
@@ -374,6 +425,15 @@ function submitBill(copyWechat: boolean) {
                     撤销收款
                   </button>
                   <button type="button" class="btn" @click="emit('copyWechat', b.id)">复制微信</button>
+                  <button type="button" class="btn" @click="emit('printBill', b.id)">打印收据</button>
+                  <button
+                    v-if="b.paid_amount === 0 && b.waive_amount === 0"
+                    type="button"
+                    class="btn btn-danger-soft"
+                    @click="emit('deleteBill', b)"
+                  >
+                    删除
+                  </button>
                 </div>
               </td>
             </tr>

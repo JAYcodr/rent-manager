@@ -7,7 +7,7 @@ defineProps<{
 <template>
   <div class="stamp" role="img" aria-label="收租专用收款章">
     <img :src="stampSrc || './assets/v4/stamp.png'" alt="" />
-    <svg viewBox="0 0 1920 1920" aria-hidden="true">
+    <svg v-if="!stampSrc" viewBox="0 0 1920 1920" aria-hidden="true">
       <defs>
         <path id="stampArc" d="M 460,960 A 500,500 0 1,1 1460,960" />
       </defs>

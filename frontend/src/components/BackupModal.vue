@@ -15,6 +15,7 @@ const emit = defineEmits<{
   exportBackup: []
   restoreBackup: [path?: string]
   savePayee: [name: string]
+  uploadImage: [kind: 'qr' | 'stamp']
 }>()
 
 const localPayee = ref(props.payeeName)
@@ -56,6 +57,11 @@ watch(
         <input id="payeeInput" v-model="localPayee" type="text" style="flex: 1" placeholder="例如：张房东" />
         <button type="button" class="btn btn-primary" @click="emit('savePayee', localPayee)">保存</button>
       </div>
+    </div>
+
+    <div class="drawer-actions">
+      <button type="button" class="btn" @click="emit('uploadImage', 'qr')">上传微信收款码图片</button>
+      <button type="button" class="btn" @click="emit('uploadImage', 'stamp')">上传自定义收款印章</button>
     </div>
 
     <div v-if="backupInfo?.recent_backups.length">

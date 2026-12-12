@@ -28,14 +28,15 @@ from rentmgr.domain.constants import (
     ROOM_STATUS_RENTED,
     ROOM_STATUS_VACANT,
 )
-from rentmgr.domain.money import money_float, sum_money
+from rentmgr.domain.money import money_float, quantize_money, sum_money
 from rentmgr.domain.rent import add_months, default_rent_period_for_pay_day
-from rentmgr.repos.bills import get_bill, get_bill_by_month, list_bills
+from rentmgr.repos.bills import delete_bill, get_bill, get_bill_by_month, list_bills
 from rentmgr.repos.ledger import add_expense, delete_expense, list_expenses
 from rentmgr.repos.meters import get_latest_utility_readings, list_meter_readings
 from rentmgr.repos.reminders import get_expiring_contracts
 from rentmgr.repos.rooms import (
     add_room,
+    delete_room,
     get_room,
     list_rooms,
     pay_cycle_months,
@@ -58,6 +59,7 @@ from rentmgr.services.payments import (
     waive_bill_amount,
 )
 from rentmgr.services.receipts import (
+    install_receipt_image,
     load_receipt_prefs,
     qr_image_path,
     save_payee_name,
@@ -69,7 +71,7 @@ from rentmgr.services.safety import (
     restore_database_from_backup,
 )
 from rentmgr.services.stats import year_summary
-from rentmgr.ui.theme import _load_ui_prefs, _save_ui_prefs
+from rentmgr.services.ui_prefs import load_ui_prefs, save_ui_prefs
 
 _CYCLE_LABELS = {
     1: "月付",
@@ -144,6 +146,14 @@ def _enrich_room(
             expiring_days = (ed_date - today_date).days
         except ValueError:
             pass
+    water_item = readings.get("water") if isinstance(readings, dict) else None
+    hot_item = readings.get("hot_water") if isinstance(readings, dict) else None
+    elec_item = readings.get("electric") if isinstance(readings, dict) else None
+    reading_dates = [
+        str(item.get("record_date") or "")
+        for item in (water_item, hot_item, elec_item)
+        if isinstance(item, dict) and item.get("record_date")
+    ]
     return {
         **room,
         "pay_cycle_months": cycle_m,
@@ -153,10 +163,10 @@ def _enrich_room(
         "expiring_days": expiring_days,
         "unpaid": round(unpaid_by_room.get(rid, 0.0), 2),
         "billed_this_month": rid in billed_room_ids,
-        "cold_reading": readings.get("water_reading"),
-        "hot_reading": readings.get("hot_water_reading"),
-        "elec_reading": readings.get("electric_reading"),
-        "reading_date": readings.get("record_date") or "",
+        "cold_reading": water_item.get("reading") if isinstance(water_item, dict) else None,
+        "hot_reading": hot_item.get("reading") if isinstance(hot_item, dict) else None,
+        "elec_reading": elec_item.get("reading") if isinstance(elec_item, dict) else None,
+        "reading_date": max(reading_dates) if reading_dates else "",
     }
 
 
@@ -407,6 +417,10 @@ class RentManagerApi:
         return get_room(rid) or {"id": rid}
 
     @_api_action
+    def delete_room(self, room_id: int) -> bool:
+        return delete_room(int(room_id))
+
+    @_api_action
     def move_in_tenant(self, room_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         return move_in_tenant(
             int(room_id),
@@ -516,7 +530,7 @@ class RentManagerApi:
             return float(val)
 
         meter_replacement = payload.get("meter_replacement")
-        bill_id, reading_id = create_bill_with_optional_reading(
+        reading_id, bill_id = create_bill_with_optional_reading(
             room_id=room_id,
             bill_month=bill_month,
             rent_amount=float(payload.get("rent_amount") or 0),
@@ -630,6 +644,10 @@ class RentManagerApi:
         return False
 
     @_api_action
+    def delete_bill(self, bill_id: int) -> bool:
+        return delete_bill(int(bill_id))
+
+    @_api_action
     def export_bills_excel(self, bill_month: str | None = None) -> dict[str, Any]:
         path = exporter.export_bills_csv(bill_month=bill_month or None)
         return {"path": path, "filename": os.path.basename(path)}
@@ -638,6 +656,25 @@ class RentManagerApi:
     def export_bill_print(self, bill_id: int) -> dict[str, Any]:
         path = exporter.export_bill_print_html(int(bill_id))
         return {"path": path, "filename": os.path.basename(path)}
+
+    @_api_action
+    def open_path(self, path: str, reveal: bool = False) -> bool:
+        target = os.path.abspath(str(path or "").strip())
+        if not target or not os.path.exists(target):
+            raise ValueError("找不到要打开的文件或目录")
+        sys_name = platform.system()
+        if sys_name == "Darwin":
+            cmd = ["open", "-R", target] if reveal else ["open", target]
+            subprocess.Popen(cmd)
+            return True
+        if sys_name == "Windows":
+            if reveal:
+                subprocess.Popen(["explorer", "/select,", target])
+            else:
+                os.startfile(target)  # type: ignore[attr-defined]
+            return True
+        subprocess.Popen(["xdg-open", os.path.dirname(target) if reveal else target])
+        return True
 
     # ── 4. 收款与撤回 ──────────────────────────────────────────
     @_api_action
@@ -656,8 +693,14 @@ class RentManagerApi:
         room = get_room(int(bill["room_id"]))
         amt = round(float(amount or 0), 2)
         waive = round(float(waive_amount or 0), 2)
+        if amt < 0 or waive < 0:
+            raise ValueError("实收金额和抹零金额不能为负数")
         if amt <= 0 and waive <= 0:
             raise ValueError("实收金额和抹零金额不能同时为 0")
+
+        left = quantize_money(bill_outstanding(bill), "尚欠")
+        if quantize_money(amt, "收款金额") + quantize_money(waive, "抹零金额") > left:
+            raise ValueError(f"实收与抹零合计不能超过当前尚欠 {left}")
 
         updated = bill
         if amt > 0:
@@ -669,11 +712,11 @@ class RentManagerApi:
         advanced_to = ""
         if settled and advance_next_pay and room is not None:
             old_next = str(room.get("next_pay_date") or "").strip()
-            base_date = (
-                dt.date.fromisoformat(old_next)
-                if old_next
-                else dt.date.today()
-            )
+            try:
+                base_date = dt.date.fromisoformat(old_next) if old_next else dt.date.today()
+            except ValueError:
+                base_date = dt.date.today()
+                old_next = ""
             span = pay_cycle_months(room)
             new_next = add_months(base_date, span).isoformat()
             update_room(int(room["id"]), next_pay_date=new_next)
@@ -812,9 +855,11 @@ class RentManagerApi:
         if not target and self._window is not None:
             import webview
 
+            file_dialog = getattr(webview, "FileDialog", None)
+            save_mode = file_dialog.SAVE if file_dialog is not None else webview.SAVE_DIALOG
             stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
             res = self._window.create_file_dialog(
-                webview.SAVE_DIALOG,
+                save_mode,
                 save_filename=f"rent_backup_{stamp}.db",
                 file_types=("SQLite 数据库 (*.db)",),
             )
@@ -836,8 +881,10 @@ class RentManagerApi:
         if not target and self._window is not None:
             import webview
 
+            file_dialog = getattr(webview, "FileDialog", None)
+            open_mode = file_dialog.OPEN if file_dialog is not None else webview.OPEN_DIALOG
             res = self._window.create_file_dialog(
-                webview.OPEN_DIALOG,
+                open_mode,
                 allow_multiple=False,
                 file_types=("SQLite 数据库 (*.db)",),
             )
@@ -865,16 +912,37 @@ class RentManagerApi:
         return save_payee_name(name)
 
     @_api_action
+    def upload_receipt_image(self, kind: str, source_path: str | None = None) -> dict[str, Any]:
+        target = source_path
+        if not target and self._window is not None:
+            import webview
+
+            file_dialog = getattr(webview, "FileDialog", None)
+            open_mode = file_dialog.OPEN if file_dialog is not None else webview.OPEN_DIALOG
+            res = self._window.create_file_dialog(
+                open_mode,
+                allow_multiple=False,
+                file_types=("图片文件 (*.png;*.jpg;*.jpeg;*.gif)",),
+            )
+            if not res:
+                return {"cancelled": True, "path": ""}
+            target = res[0] if isinstance(res, (list, tuple)) else res
+        if not target:
+            raise ValueError("请选择要上传的图片文件")
+        saved = install_receipt_image(kind, target)
+        return {"cancelled": False, "path": saved}
+
+    @_api_action
     def get_ui_prefs(self) -> dict[str, Any]:
-        prefs = _load_ui_prefs()
+        prefs = load_ui_prefs()
         return {
             "font_size": prefs.get("font_size", "lg"),
         }
 
     @_api_action
     def save_ui_prefs(self, prefs: dict[str, Any]) -> dict[str, Any]:
-        cur = _load_ui_prefs()
+        cur = load_ui_prefs()
         if "font_size" in prefs and prefs["font_size"] in ("std", "lg", "xl"):
             cur["font_size"] = prefs["font_size"]
-        _save_ui_prefs(cur)
+        save_ui_prefs(cur)
         return cur

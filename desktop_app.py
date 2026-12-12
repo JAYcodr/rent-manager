@@ -16,12 +16,14 @@ import webview
 import database as db
 import exporter
 from rentmgr.api import RentManagerApi
+from rentmgr.db.lock import InstanceLockError
 
 
-def _resolve_frontend_url() -> str:
+def _resolve_frontend_target() -> tuple[str, bool]:
+    """返回 (前端入口地址或本地文件路径, 是否启用 pywebview 内置 HTTP 服务)。"""
     dev_url = os.environ.get("RENTMGR_DEV_URL", "").strip()
     if dev_url:
-        return dev_url
+        return dev_url, False
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     dist_index = base / "frontend" / "dist" / "index.html"
     if not dist_index.is_file():
@@ -29,12 +31,18 @@ def _resolve_frontend_url() -> str:
             f"未找到前端构建产物：{dist_index}\n"
             "请先在 frontend/ 目录执行 npm run build，或设置 RENTMGR_DEV_URL。"
         )
-    return dist_index.as_uri()
+    # 生产构建使用 ES Module (<script type="module">)，直接走 file:// 会在
+    # WKWebView/WebView2 触发 CORS 拦截，必须交给 pywebview 内置 HTTP 服务加载。
+    return str(dist_index), True
 
 
 def main() -> int:
     db.prepare_data_home()
-    instance_lock = db.acquire_instance_lock()
+    try:
+        instance_lock = db.acquire_instance_lock()
+    except InstanceLockError as exc:
+        print(f"启动取消：{exc}", file=sys.stderr)
+        return 1
     try:
         db.init_db()
         try:
@@ -43,7 +51,7 @@ def main() -> int:
             pass
 
         api = RentManagerApi()
-        url = _resolve_frontend_url()
+        url, use_http_server = _resolve_frontend_target()
         window = webview.create_window(
             title="租房管家 · 长辈友好版",
             url=url,
@@ -53,7 +61,10 @@ def main() -> int:
             min_size=(1024, 680),
         )
         api.attach_window(window)
-        webview.start(debug=bool(os.environ.get("RENTMGR_DEBUG")))
+        webview.start(
+            debug=bool(os.environ.get("RENTMGR_DEBUG")),
+            http_server=use_http_server,
+        )
         return 0
     finally:
         try:

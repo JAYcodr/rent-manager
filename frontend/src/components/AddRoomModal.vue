@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
+import type { RoomItem } from '../types/models'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
-const props = defineProps<{ open: boolean }>()
+const props = defineProps<{
+  open: boolean
+  editRoom?: RoomItem | null
+}>()
 const emit = defineEmits<{
   close: []
-  submit: [payload: Record<string, unknown>]
+  submit: [payload: Record<string, unknown>, editRoomId?: number]
 }>()
+
+const isEdit = computed(() => Boolean(props.editRoom))
 
 const form = reactive({
   room_no: '',
@@ -18,17 +24,37 @@ const form = reactive({
   deposit: 2000,
   pay_cycle: 1,
   fixed_fee: 50,
+  fixed_fee_note: '',
   water_price: 4.5,
   hot_water_price: 22,
   electric_price: 0.85,
   next_pay_date: new Date().toISOString().slice(0, 10),
   end_date: '',
+  notes: '',
 })
 
 watch(
-  () => props.open,
-  (isOpen) => {
-    if (isOpen) {
+  () => [props.open, props.editRoom?.id],
+  ([isOpen]) => {
+    if (!isOpen) return
+    const r = props.editRoom
+    if (r) {
+      form.room_no = r.room_no
+      form.status = r.status
+      form.tenant_name = r.tenant_name || ''
+      form.phone = r.phone || ''
+      form.monthly_rent = r.monthly_rent
+      form.deposit = r.deposit
+      form.pay_cycle = r.pay_cycle_months || 1
+      form.fixed_fee = r.fixed_fee
+      form.fixed_fee_note = r.fixed_fee_note || ''
+      form.water_price = r.water_price
+      form.hot_water_price = r.hot_water_price
+      form.electric_price = r.electric_price
+      form.next_pay_date = r.next_pay_date || ''
+      form.end_date = r.end_date || ''
+      form.notes = r.notes || ''
+    } else {
       form.room_no = ''
       form.status = '在租'
       form.tenant_name = ''
@@ -37,23 +63,36 @@ watch(
       form.deposit = 2000
       form.pay_cycle = 1
       form.fixed_fee = 50
+      form.fixed_fee_note = ''
       form.water_price = 4.5
       form.hot_water_price = 22
       form.electric_price = 0.85
       form.next_pay_date = new Date().toISOString().slice(0, 10)
       form.end_date = ''
+      form.notes = ''
     }
   }
 )
 
 function onConfirm() {
   if (!form.room_no.trim()) return
-  emit('submit', { ...form, room_no: form.room_no.trim(), tenant_name: form.tenant_name.trim(), phone: form.phone.trim() })
+  emit(
+    'submit',
+    {
+      ...form,
+      room_no: form.room_no.trim(),
+      tenant_name: form.tenant_name.trim(),
+      phone: form.phone.trim(),
+      fixed_fee_note: form.fixed_fee_note.trim(),
+      notes: form.notes.trim(),
+    },
+    props.editRoom?.id
+  )
 }
 </script>
 
 <template>
-  <ModalDialog :open="open" title="新增房间" @close="emit('close')">
+  <ModalDialog :open="open" :title="isEdit ? `编辑房间 · ${editRoom?.room_no} 室` : '新增房间'" @close="emit('close')">
     <div class="form-grid">
       <div class="field">
         <label for="newRoomNo">房间号（必填）</label>
@@ -119,12 +158,16 @@ function onConfirm() {
           <input id="newEndDate" v-model="form.end_date" type="date" />
         </div>
       </template>
+      <div class="field field--full">
+        <label for="newNotes">房间备注（可选，如家具清单/特殊约定）</label>
+        <input id="newNotes" v-model="form.notes" type="text" placeholder="例如：含空调、洗衣机，物业费另算" />
+      </div>
     </div>
 
     <template #footer>
       <button type="button" class="btn" @click="emit('close')">取消</button>
       <button type="button" class="btn btn-primary btn-lg" :disabled="!form.room_no.trim()" @click="onConfirm">
-        <AppIcon name="check" />保存房间
+        <AppIcon name="check" />{{ isEdit ? '保存修改' : '保存房间' }}
       </button>
     </template>
   </ModalDialog>

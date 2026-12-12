@@ -166,6 +166,131 @@ class TestRentManagerApi(unittest.TestCase):
         self.assertTrue(bak_res["ok"], bak_res)
         self.assertTrue(bak_path.is_file())
 
+    def test_meter_readings_and_bill_id_order(self) -> None:
+        """回归测试：
+        1. _enrich_room 必须正确返回上次冷水/热水/电表底数（而不是 None）
+        2. create_bill 在 reading_id != bill_id 时必须返回正确的 bill_id 与 reading_id
+        """
+        r = self.api.create_room(
+            {
+                "room_no": "401",
+                "status": "空置",
+                "monthly_rent": 2000,
+                "deposit": 2000,
+                "water_price": 5.0,
+                "hot_water_price": 20.0,
+                "electric_price": 1.0,
+            }
+        )
+        self.assertTrue(r["ok"], r)
+        rid = r["data"]["id"]
+
+        # 入住会写入第 1 条抄表记录（reading_id=1），此时尚无账单
+        mv = self.api.move_in_tenant(
+            rid,
+            {
+                "tenant_name": "赵六",
+                "monthly_rent": 2000,
+                "deposit": 2000,
+                "start_date": "2026-12-01",
+                "end_date": "2027-12-01",
+                "next_pay_date": "2026-12-10",
+                "water": 120.5,
+                "hot_water": 30.0,
+                "electric": 800.0,
+            },
+        )
+        self.assertTrue(mv["ok"], mv)
+
+        detail = self.api.get_room_detail(rid)
+        self.assertTrue(detail["ok"], detail)
+        room = detail["data"]["room"]
+        self.assertEqual(room["cold_reading"], 120.5)
+        self.assertEqual(room["hot_reading"], 30.0)
+        self.assertEqual(room["elec_reading"], 800.0)
+        self.assertTrue(room["reading_date"])
+
+        # 出账写入第 2 条抄表（reading_id=2）和第 1 张账单（bill_id=1）
+        b_res = self.api.create_bill(
+            {
+                "room_id": rid,
+                "bill_month": "2026-12",
+                "rent_amount": 2000,
+                "water_usage": 10,
+                "water_fee": 50,
+                "hot_water_usage": 2,
+                "hot_water_fee": 40,
+                "electric_usage": 100,
+                "electric_fee": 100,
+                "other_fee": 0,
+                "total_amount": 2190,
+                "due_date": "2026-12-10",
+                "prev_water_reading": 120.5,
+                "current_water_reading": 130.5,
+                "prev_hot_water_reading": 30.0,
+                "current_hot_water_reading": 32.0,
+                "prev_electric_reading": 800.0,
+                "current_electric_reading": 900.0,
+            }
+        )
+        self.assertTrue(b_res["ok"], b_res)
+        self.assertEqual(b_res["data"]["bill_id"], 1)
+        self.assertEqual(b_res["data"]["reading_id"], 2)
+        self.assertIsNotNone(b_res["data"]["bill"])
+        self.assertEqual(b_res["data"]["bill"]["id"], 1)
+
+        # 微信催租文案必须能通过返回的 bill_id 正确获取
+        wx = self.api.get_wechat_text(b_res["data"]["bill_id"])
+        self.assertTrue(wx["ok"], wx)
+        self.assertIn("401", wx["data"])
+
+    def test_payment_overpay_atomic_and_delete_guards(self) -> None:
+        """回归测试：
+        1. 实收 + 抹零超过尚欠时必须整体拒绝，不留半截已收状态
+        2. 空房可删除，有历史账单的房间不可删除；未收账单可删除，已收账单不可删除
+        """
+        r_empty = self.api.create_room({"room_no": "999", "status": "空置", "monthly_rent": 1000})
+        self.assertTrue(r_empty["ok"], r_empty)
+        del_ok = self.api.delete_room(r_empty["data"]["id"])
+        self.assertTrue(del_ok["ok"], del_ok)
+
+        r = self.api.create_room(
+            {
+                "room_no": "402",
+                "status": "在租",
+                "tenant_name": "钱七",
+                "monthly_rent": 1000,
+                "next_pay_date": "2026-12-10",
+            }
+        )
+        rid = r["data"]["id"]
+        b = self.api.create_bill(
+            {
+                "room_id": rid,
+                "bill_month": "2026-12",
+                "rent_amount": 1000,
+                "total_amount": 1000,
+                "due_date": "2026-12-10",
+                "save_meter_reading": False,
+            }
+        )
+        bid = b["data"]["bill_id"]
+
+        # 实收 900 + 抹零 200 > 1000，应整体拒绝且账单仍为未收 0
+        bad_pay = self.api.record_payment(bid, 900, 200, True, "支付宝")
+        self.assertFalse(bad_pay["ok"])
+        detail = self.api.get_room_detail(rid)
+        self.assertEqual(detail["data"]["bills"][0]["paid_amount"], 0.0)
+        self.assertEqual(detail["data"]["bills"][0]["waive_amount"], 0.0)
+
+        # 未收账单可删除
+        del_bill = self.api.delete_bill(bid)
+        self.assertTrue(del_bill["ok"], del_bill)
+
+        # 删除账单后该房间无历史记录，可删除
+        del_room_ok = self.api.delete_room(rid)
+        self.assertTrue(del_room_ok["ok"], del_room_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

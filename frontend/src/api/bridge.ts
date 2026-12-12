@@ -2,6 +2,7 @@ import type {
   ApiResult,
   BackupInfo,
   BillItem,
+  CheckoutPreview,
   DashboardData,
   LedgerData,
   ReceiptPrefs,
@@ -68,6 +69,7 @@ export const api = {
   createRoom: (payload: Record<string, unknown>) => callApi<RoomItem>('create_room', payload),
   updateRoomInfo: (roomId: number, payload: Record<string, unknown>) =>
     callApi<RoomItem>('update_room_info', roomId, payload),
+  deleteRoom: (roomId: number) => callApi<boolean>('delete_room', roomId),
   moveInTenant: (roomId: number, payload: Record<string, unknown>) =>
     callApi<Record<string, unknown>>('move_in_tenant', roomId, payload),
   renewRoom: (roomId: number, months: number) =>
@@ -77,7 +79,7 @@ export const api = {
       months
     ),
   previewCheckout: (roomId: number, payload: Record<string, unknown>) =>
-    callApi<Record<string, unknown>>('preview_checkout', roomId, payload),
+    callApi<CheckoutPreview>('preview_checkout', roomId, payload),
   checkoutRoom: (roomId: number, payload: Record<string, unknown>) =>
     callApi<Record<string, unknown>>('checkout_room', roomId, payload),
   getBillingContext: (billMonth?: string) =>
@@ -94,10 +96,12 @@ export const api = {
     ),
   getWechatText: (billId: number) => callApi<string>('get_wechat_text', billId),
   copyToClipboard: (text: string) => callApi<boolean>('copy_to_clipboard', text),
+  deleteBill: (billId: number) => callApi<boolean>('delete_bill', billId),
   exportBillsExcel: (billMonth?: string) =>
     callApi<{ path: string; filename: string }>('export_bills_excel', billMonth ?? null),
   exportBillPrint: (billId: number) =>
     callApi<{ path: string; filename: string }>('export_bill_print', billId),
+  openPath: (path: string, reveal = false) => callApi<boolean>('open_path', path, reveal),
   recordPayment: (
     billId: number,
     amount: number,
@@ -126,6 +130,8 @@ export const api = {
     callApi<{ cancelled: boolean; path: string }>('restore_backup', backupPath ?? null),
   getReceiptPrefs: () => callApi<ReceiptPrefs>('get_receipt_prefs'),
   savePayeeName: (name: string) => callApi<string>('save_payee_name', name),
+  uploadReceiptImage: (kind: 'qr' | 'stamp', sourcePath?: string) =>
+    callApi<{ cancelled: boolean; path: string }>('upload_receipt_image', kind, sourcePath ?? null),
   getUiPrefs: () => callApi<{ font_size: 'std' | 'lg' | 'xl' }>('get_ui_prefs'),
   saveUiPrefs: (prefs: { font_size: 'std' | 'lg' | 'xl' }) =>
     callApi<{ font_size: string }>('save_ui_prefs', prefs),

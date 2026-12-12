@@ -13,6 +13,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   openAddExpense: []
   deleteExpense: [expenseId: number]
+  yearChange: [year: number]
 }>()
 
 const W = 620
@@ -141,10 +142,14 @@ const chartBars = computed(() => {
 
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title"><AppIcon name="wrench" />房东支出台账</div>
-          <button type="button" class="btn btn-primary" @click="emit('openAddExpense')">
-            <AppIcon name="plus" />记一笔支出
-          </button>
+          <div class="panel-title"><AppIcon name="wrench" />{{ ledger.year }} 年房东支出台账</div>
+          <div class="chips">
+            <button type="button" class="btn" aria-label="上一年" @click="emit('yearChange', ledger.year - 1)">‹</button>
+            <button type="button" class="btn" aria-label="下一年" @click="emit('yearChange', ledger.year + 1)">›</button>
+            <button type="button" class="btn btn-primary" @click="emit('openAddExpense')">
+              <AppIcon name="plus" />记一笔支出
+            </button>
+          </div>
         </div>
         <div class="panel-body">
           <EmptyState

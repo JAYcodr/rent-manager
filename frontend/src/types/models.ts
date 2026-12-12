@@ -121,3 +121,28 @@ export interface BackupInfo {
   backup_dir: string
   recent_backups: Array<{ name: string; path: string; size_kb: number }>
 }
+
+export interface CheckoutPreview {
+  checkout_date: string
+  rent_start: string
+  rent_end: string
+  rent_amount: number
+  rent_calc_note: string
+  water_prev: number | null
+  electric_prev: number | null
+  hot_prev: number | null
+  water_usage: number
+  water_fee: number
+  electric_usage: number
+  electric_fee: number
+  hot_water_usage: number
+  hot_water_fee: number
+  fixed_fee: number
+  final_total: number
+  create_final: boolean
+  unpaid_amount: number
+  deposit: number
+  deduction_amount: number
+  deduction_note: string
+  refund_amount: number
+}

@@ -12,12 +12,21 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  submit: [payload: { billId: number; amount: number; waiveAmount: number; advanceNextPay: boolean }]
+  submit: [
+    payload: {
+      billId: number
+      amount: number
+      waiveAmount: number
+      advanceNextPay: boolean
+      paymentMethod: string
+    },
+  ]
 }>()
 
 const amount = ref(0)
 const waive = ref(0)
 const advance = ref(true)
+const paymentMethod = ref('微信')
 
 watch(
   () => props.bill,
@@ -26,9 +35,18 @@ watch(
     amount.value = +b.outstanding.toFixed(2)
     waive.value = 0
     advance.value = true
+    paymentMethod.value = '微信'
   },
   { immediate: true }
 )
+
+const isOverpay = computed(() => {
+  if (!props.bill) return false
+  const sum = +((Number(amount.value) || 0) + (Number(waive.value) || 0)).toFixed(2)
+  return sum > +(props.bill.outstanding + 0.001).toFixed(2) || (Number(amount.value) || 0) < 0 || (Number(waive.value) || 0) < 0
+})
+
+const isEmptySubmit = computed(() => (Number(amount.value) || 0) <= 0 && (Number(waive.value) || 0) <= 0)
 
 const remainAfter = computed(() => {
   if (!props.bill) return 0
@@ -56,12 +74,13 @@ function fillHalf() {
 }
 
 function onConfirm() {
-  if (!props.bill) return
+  if (!props.bill || isOverpay.value || isEmptySubmit.value) return
   emit('submit', {
     billId: props.bill.id,
     amount: Number(amount.value) || 0,
     waiveAmount: Number(waive.value) || 0,
     advanceNextPay: advance.value,
+    paymentMethod: paymentMethod.value,
   })
 }
 </script>
@@ -94,12 +113,28 @@ function onConfirm() {
         </div>
       </div>
 
-      <div class="field">
-        <label for="colWaive">抹零优惠（元，不改房租水电明细）</label>
-        <input id="colWaive" v-model.number="waive" type="number" step="0.01" />
+      <div class="form-grid">
+        <div class="field">
+          <label for="colWaive">抹零优惠（元，不改房租水电明细）</label>
+          <input id="colWaive" v-model.number="waive" type="number" step="0.01" min="0" />
+        </div>
+        <div class="field">
+          <label for="colMethod">收款方式</label>
+          <select id="colMethod" v-model="paymentMethod">
+            <option value="微信">微信</option>
+            <option value="支付宝">支付宝</option>
+            <option value="现金">现金</option>
+            <option value="银行转账">银行转账</option>
+          </select>
+        </div>
       </div>
 
-      <div class="note" :class="remainAfter === 0 ? 'note--green' : 'note--amber'">
+      <div v-if="isOverpay" class="note note--amber" style="color: var(--red-700)">
+        <AppIcon name="alert" />
+        <span>实收金额与抹零优惠合计不能超过当前尚欠 {{ formatMoney(bill.outstanding) }}。</span>
+      </div>
+
+      <div v-else class="note" :class="remainAfter === 0 ? 'note--green' : 'note--amber'">
         <AppIcon :name="remainAfter === 0 ? 'checkCircle' : 'info'" />
         <span v-if="remainAfter === 0">
           {{
@@ -121,7 +156,12 @@ function onConfirm() {
 
     <template #footer>
       <button type="button" class="btn" @click="emit('close')">先不收了</button>
-      <button type="button" class="btn btn-success btn-lg" @click="onConfirm">
+      <button
+        type="button"
+        class="btn btn-success btn-lg"
+        :disabled="isOverpay || isEmptySubmit"
+        @click="onConfirm"
+      >
         <AppIcon name="check" />确认已收到钱
       </button>
     </template>

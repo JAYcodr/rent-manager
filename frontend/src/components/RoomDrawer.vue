@@ -1,13 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { BillItem, RoomItem } from '../types/models'
 import { formatMoney } from '../utils/format'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
-defineProps<{
+const props = defineProps<{
   open: boolean
   room: RoomItem | null
   bills: BillItem[]
+  historyCounts?: Record<string, number>
 }>()
 
 const emit = defineEmits<{
@@ -17,7 +19,14 @@ const emit = defineEmits<{
   openRenew: [room: RoomItem]
   openCheckout: [room: RoomItem]
   openMoveIn: [room: RoomItem]
+  openEdit: [room: RoomItem]
+  deleteRoom: [room: RoomItem]
 }>()
+
+const canDelete = computed(() => {
+  const c = props.historyCounts
+  return Boolean(c && (c.bills || 0) === 0 && (c.meters || 0) === 0)
+})
 </script>
 
 <template>
@@ -94,9 +103,20 @@ const emit = defineEmits<{
         </button>
       </div>
 
-      <button v-else type="button" class="btn btn-primary btn-lg btn-block" @click="emit('openMoveIn', room)">
-        <AppIcon name="key" />登记新租客入住
-      </button>
+      <div v-else class="drawer-actions">
+        <button type="button" class="btn btn-primary btn-lg" @click="emit('openMoveIn', room)">
+          <AppIcon name="key" />登记新租客入住
+        </button>
+        <button v-if="canDelete" type="button" class="btn btn-danger-soft btn-lg" @click="emit('deleteRoom', room)">
+          删除空房
+        </button>
+      </div>
+
+      <div class="drawer-actions" style="margin-top: calc(var(--s-2) * -1)">
+        <button type="button" class="btn" @click="emit('openEdit', room)">
+          <AppIcon name="pen" />编辑房间信息 / 水电单价
+        </button>
+      </div>
 
       <div>
         <div class="panel-title" style="margin-bottom: var(--s-2)">这个房间的历史账单（换租客也不串历史）</div>

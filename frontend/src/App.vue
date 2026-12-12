@@ -15,6 +15,7 @@ import AppIcon from './components/AppIcon.vue'
 import BackupModal from './components/BackupModal.vue'
 import CheckoutModal from './components/CheckoutModal.vue'
 import CollectModal from './components/CollectModal.vue'
+import ConfirmModal from './components/ConfirmModal.vue'
 import ExpenseModal from './components/ExpenseModal.vue'
 import MoveInModal from './components/MoveInModal.vue'
 import RenewModal from './components/RenewModal.vue'
@@ -74,6 +75,8 @@ const backupInfo = ref<BackupInfo | null>(null)
 const collectBill = ref<BillItem | null>(null)
 const drawerRoom = ref<RoomItem | null>(null)
 const drawerBills = ref<BillItem[]>([])
+const drawerHistoryCounts = ref<Record<string, number>>({})
+const editRoomTarget = ref<RoomItem | null>(null)
 const renewRoomTarget = ref<RoomItem | null>(null)
 const checkoutRoomTarget = ref<RoomItem | null>(null)
 const moveInRoomTarget = ref<RoomItem | null>(null)
@@ -81,6 +84,49 @@ const showAddRoom = ref(false)
 const showAddExpense = ref(false)
 const showBackup = ref(false)
 const billingTargetRoomNo = ref('')
+const selectedBillingMonth = ref(new Date().toISOString().slice(0, 7))
+const selectedLedgerYear = ref(new Date().getFullYear())
+
+// 二次确认弹窗状态（防误删、防误恢复）
+const confirmState = ref<{
+  open: boolean
+  title: string
+  message: string
+  confirmText: string
+  danger: boolean
+  onConfirm: (() => Promise<void>) | null
+}>({
+  open: false,
+  title: '',
+  message: '',
+  confirmText: '确认',
+  danger: true,
+  onConfirm: null,
+})
+
+function askConfirm(opts: {
+  title: string
+  message: string
+  confirmText?: string
+  danger?: boolean
+  onConfirm: () => Promise<void>
+}) {
+  confirmState.value = {
+    open: true,
+    title: opts.title,
+    message: opts.message,
+    confirmText: opts.confirmText || '确认继续',
+    danger: opts.danger ?? true,
+    onConfirm: opts.onConfirm,
+  }
+}
+
+async function runConfirm() {
+  const fn = confirmState.value.onConfirm
+  confirmState.value.open = false
+  confirmState.value.onConfirm = null
+  if (fn) await fn()
+}
 
 // Toast + Undo
 const toastMsg = ref('')
@@ -147,8 +193,8 @@ async function refreshAll() {
   const [dash, roomList, billCtx, ledgerData, recPrefs] = await Promise.all([
     api.getDashboard(),
     api.listRooms(),
-    api.getBillingContext(),
-    api.getLedger(),
+    api.getBillingContext(selectedBillingMonth.value),
+    api.getLedger(selectedLedgerYear.value),
     api.getReceiptPrefs(),
   ])
   dashboard.value = dash
@@ -184,6 +230,7 @@ async function openRoomDrawer(room: RoomItem) {
     const detail = await api.getRoomDetail(room.id)
     drawerRoom.value = detail.room
     drawerBills.value = detail.bills
+    drawerHistoryCounts.value = detail.history_counts || {}
   } catch (err) {
     showToast(err instanceof Error ? err.message : '读取房间详情失败')
   }
@@ -204,13 +251,15 @@ async function handleCollectSubmit(payload: {
   amount: number
   waiveAmount: number
   advanceNextPay: boolean
+  paymentMethod: string
 }) {
   try {
     const res = await api.recordPayment(
       payload.billId,
       payload.amount,
       payload.waiveAmount,
-      payload.advanceNextPay
+      payload.advanceNextPay,
+      payload.paymentMethod
     )
     collectBill.value = null
     await refreshAll()
@@ -270,21 +319,95 @@ async function handleBatchBilling(month: string) {
 async function handleExportExcel(month: string) {
   try {
     const res = await api.exportBillsExcel(month)
-    showToast(`已导出账单表格：${res.filename}`)
+    api.openPath(res.path, true).catch(() => {})
+    showToast(`已导出账单表格并打开目录：${res.filename}`)
   } catch (err) {
     showToast(err instanceof Error ? err.message : '导出失败')
   }
 }
 
-async function handleAddRoom(payload: Record<string, unknown>) {
+async function handlePrintBill(billId: number) {
   try {
-    await api.createRoom(payload)
-    showAddRoom.value = false
-    await refreshAll()
-    showToast(`已新增 ${payload.room_no} 室`)
+    const res = await api.exportBillPrint(billId)
+    await api.openPath(res.path, false)
+    showToast(`已生成打印收据并打开：${res.filename}`)
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '新增房间失败')
+    showToast(err instanceof Error ? err.message : '生成打印收据失败')
   }
+}
+
+function handleDeleteBill(bill: BillItem) {
+  askConfirm({
+    title: `删除未收账单 · ${bill.room_no} 室`,
+    message: `确定删除 ${bill.room_no} 室 ${bill.bill_month} 账单（应收 ${formatMoney(bill.total_amount)}）吗？删除后不可恢复。`,
+    confirmText: '确认删除账单',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api.deleteBill(bill.id)
+        await refreshAll()
+        showToast('已删除该笔未收账单')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '删除账单失败')
+      }
+    },
+  })
+}
+
+async function handleBillingMonthChange(month: string) {
+  selectedBillingMonth.value = month
+  try {
+    billingContext.value = await api.getBillingContext(month)
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '切换月份失败')
+  }
+}
+
+async function handleLedgerYearChange(year: number) {
+  selectedLedgerYear.value = year
+  try {
+    ledger.value = await api.getLedger(year)
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '切换年份失败')
+  }
+}
+
+async function handleSaveRoom(payload: Record<string, unknown>, editRoomId?: number) {
+  try {
+    if (editRoomId) {
+      await api.updateRoomInfo(editRoomId, payload)
+      showAddRoom.value = false
+      editRoomTarget.value = null
+      await refreshAll()
+      showToast(`已更新 ${payload.room_no} 室信息`)
+    } else {
+      await api.createRoom(payload)
+      showAddRoom.value = false
+      await refreshAll()
+      showToast(`已新增 ${payload.room_no} 室`)
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '保存房间失败')
+  }
+}
+
+function handleDeleteRoom(room: RoomItem) {
+  askConfirm({
+    title: `删除空房 · ${room.room_no} 室`,
+    message: `确定要删除 ${room.room_no} 室吗？该房间目前没有历史账单或抄表记录。`,
+    confirmText: '确认删除房间',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api.deleteRoom(room.id)
+        drawerRoom.value = null
+        await refreshAll()
+        showToast(`已删除 ${room.room_no} 室`)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '删除房间失败')
+      }
+    },
+  })
 }
 
 async function handleMoveIn(roomId: number, payload: Record<string, unknown>) {
@@ -314,12 +437,18 @@ async function handleRenew(payload: { roomId: number; months: number }) {
 async function handleCheckout(payload: {
   roomId: number
   checkoutDate: string
+  water: number | null
+  hotWater: number | null
+  electric: number | null
   deductionAmount: number
   deductionNote: string
 }) {
   try {
     await api.checkoutRoom(payload.roomId, {
       checkout_date: payload.checkoutDate,
+      water: payload.water,
+      hot_water: payload.hotWater,
+      electric: payload.electric,
       deduction_amount: payload.deductionAmount,
       deduction_note: payload.deductionNote,
     })
@@ -348,14 +477,22 @@ async function handleAddExpense(payload: {
   }
 }
 
-async function handleDeleteExpense(expenseId: number) {
-  try {
-    await api.deleteExpense(expenseId)
-    await refreshAll()
-    showToast('已删除该笔支出记录')
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : '删除失败')
-  }
+function handleDeleteExpense(expenseId: number) {
+  askConfirm({
+    title: '删除支出记录',
+    message: '确定要删除这笔房东支出记录吗？删除后将自动重新计算净到手金额。',
+    confirmText: '确认删除',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api.deleteExpense(expenseId)
+        await refreshAll()
+        showToast('已删除该笔支出记录')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '删除失败')
+      }
+    },
+  })
 }
 
 async function openBackupModal() {
@@ -379,16 +516,37 @@ async function handleExportBackup() {
   }
 }
 
-async function handleRestoreBackup(path?: string) {
+function handleRestoreBackup(path?: string) {
+  askConfirm({
+    title: '确认从备份恢复数据',
+    message:
+      '恢复备份会用备份文件覆盖当前数据库（恢复前系统会自动保留一份当前数据快照）。确定要继续吗？',
+    confirmText: '确认恢复数据',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        const res = await api.restoreBackup(path)
+        if (!res.cancelled) {
+          showBackup.value = false
+          await refreshAll()
+          showToast('已从备份恢复数据！')
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '恢复备份失败')
+      }
+    },
+  })
+}
+
+async function handleUploadReceiptImage(kind: 'qr' | 'stamp') {
   try {
-    const res = await api.restoreBackup(path)
+    const res = await api.uploadReceiptImage(kind)
     if (!res.cancelled) {
-      showBackup.value = false
-      await refreshAll()
-      showToast('已从备份恢复数据！')
+      receiptPrefs.value = await api.getReceiptPrefs()
+      showToast(kind === 'qr' ? '已更新微信收款码图片' : '已更新自定义收款印章')
     }
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '恢复备份失败')
+    showToast(err instanceof Error ? err.message : '上传图片失败')
   }
 }
 
@@ -522,8 +680,11 @@ async function handleSavePayee(name: string) {
           :current-month="billingContext.bill_month"
           @create-bill="handleCreateBill"
           @batch-billing="handleBatchBilling"
+          @month-change="handleBillingMonthChange"
           @open-collect="(b) => (collectBill = b)"
           @undo-payment="handleUndoPayment"
+          @delete-bill="handleDeleteBill"
+          @print-bill="handlePrintBill"
           @copy-wechat="handleCopyWechat"
           @export-excel="handleExportExcel"
         />
@@ -533,6 +694,7 @@ async function handleSavePayee(name: string) {
           :ledger="ledger"
           @open-add-expense="showAddExpense = true"
           @delete-expense="handleDeleteExpense"
+          @year-change="handleLedgerYearChange"
         />
       </main>
     </div>
@@ -549,12 +711,15 @@ async function handleSavePayee(name: string) {
       :open="Boolean(drawerRoom)"
       :room="drawerRoom"
       :bills="drawerBills"
+      :history-counts="drawerHistoryCounts"
       @close="drawerRoom = null"
       @open-collect="(b) => { drawerRoom = null; collectBill = b }"
       @go-billing="(no) => { drawerRoom = null; goBillingWithRoom(no) }"
       @open-renew="(r) => { drawerRoom = null; renewRoomTarget = r }"
       @open-checkout="(r) => { drawerRoom = null; checkoutRoomTarget = r }"
       @open-move-in="(r) => { drawerRoom = null; moveInRoomTarget = r }"
+      @open-edit="(r) => { drawerRoom = null; editRoomTarget = r; showAddRoom = true }"
+      @delete-room="handleDeleteRoom"
     />
 
     <RenewModal
@@ -571,7 +736,12 @@ async function handleSavePayee(name: string) {
       @submit="handleCheckout"
     />
 
-    <AddRoomModal :open="showAddRoom" @close="showAddRoom = false" @submit="handleAddRoom" />
+    <AddRoomModal
+      :open="showAddRoom"
+      :edit-room="editRoomTarget"
+      @close="showAddRoom = false; editRoomTarget = null"
+      @submit="handleSaveRoom"
+    />
 
     <MoveInModal
       :open="Boolean(moveInRoomTarget)"
@@ -590,6 +760,17 @@ async function handleSavePayee(name: string) {
       @export-backup="handleExportBackup"
       @restore-backup="handleRestoreBackup"
       @save-payee="handleSavePayee"
+      @upload-image="handleUploadReceiptImage"
+    />
+
+    <ConfirmModal
+      :open="confirmState.open"
+      :title="confirmState.title"
+      :message="confirmState.message"
+      :confirm-text="confirmState.confirmText"
+      :danger="confirmState.danger"
+      @close="confirmState.open = false"
+      @confirm="runConfirm"
     />
 
     <!-- 底部提示条（支持撤回） -->
