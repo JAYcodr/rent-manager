@@ -1,3 +1,16 @@
+export function localTodayIso(date: Date = new Date()): string {
+  const yyyy = date.getFullYear()
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
+export function localCurrentMonth(date: Date = new Date()): string {
+  const yyyy = date.getFullYear()
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  return `${yyyy}-${mm}`
+}
+
 export function formatMoney(n: number | string | null | undefined): string {
   const val = Number(n ?? 0)
   return '¥ ' + val.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -37,12 +50,28 @@ export function computeBillPreview(params: {
   currElec: number
   elecRate: number
   extra: number
+  coldSwapped?: boolean
+  oldColdFinal?: number
+  newColdStart?: number
+  hotSwapped?: boolean
+  oldHotFinal?: number
+  newHotStart?: number
   elecSwapped: boolean
   oldElecFinal: number
   newElecStart: number
 }) {
-  const coldUse = Math.max(0, +(params.currCold - params.prevCold).toFixed(1))
-  const hotUse = Math.max(0, +(params.currHot - params.prevHot).toFixed(1))
+  let coldUse = Math.max(0, +(params.currCold - params.prevCold).toFixed(1))
+  if (params.coldSwapped) {
+    const oldPart = Math.max(0, +((params.oldColdFinal ?? params.prevCold) - params.prevCold).toFixed(1))
+    const newPart = Math.max(0, +(params.currCold - (params.newColdStart ?? 0)).toFixed(1))
+    coldUse = +(oldPart + newPart).toFixed(1)
+  }
+  let hotUse = Math.max(0, +(params.currHot - params.prevHot).toFixed(1))
+  if (params.hotSwapped) {
+    const oldPart = Math.max(0, +((params.oldHotFinal ?? params.prevHot) - params.prevHot).toFixed(1))
+    const newPart = Math.max(0, +(params.currHot - (params.newHotStart ?? 0)).toFixed(1))
+    hotUse = +(oldPart + newPart).toFixed(1)
+  }
   let elecUse = Math.max(0, +(params.currElec - params.prevElec).toFixed(1))
   if (params.elecSwapped) {
     const oldPart = Math.max(0, +(params.oldElecFinal - params.prevElec).toFixed(1))

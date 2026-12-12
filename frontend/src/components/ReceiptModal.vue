@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { BillItem, ReceiptPrefs } from '../types/models'
-import { amountToChineseUpper, formatMoney } from '../utils/format'
+import { amountToChineseUpper, formatMoney, localTodayIso } from '../utils/format'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 import ReceiptStamp from './ReceiptStamp.vue'
@@ -30,7 +30,7 @@ const readingRange = (prev?: number | null, curr?: number | null, usage?: number
 
 const displayDate = computed(() => {
   if (!props.bill) return ''
-  return props.bill.paid_date || new Date().toISOString().slice(0, 10)
+  return props.bill.paid_date || localTodayIso()
 })
 </script>
 

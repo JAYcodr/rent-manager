@@ -88,21 +88,9 @@ def _startup_error(title: str, message: str) -> None:
 
 def main() -> int:
     _enable_windows_dpi_awareness()
-    try:
-        db.prepare_data_home()
-    except db.DataHomeConflictError as exc:
-        _startup_error("发现两份租房数据", str(exc))
-        return 1
-    except db.DatabaseIntegrityError as exc:
-        _startup_error("数据库可能已损坏", str(exc))
-        return 1
-    except Exception as exc:
-        _startup_error("启动失败", f"无法准备数据目录：\n{exc}")
-        return 1
-
     instance_lock: db.InstanceLock | None = None
     try:
-        # 单实例锁：避免双开同时改同一 rent.db；崩溃后 OS 会释放锁，不会永久锁死。
+        # P3-5：先抢单实例锁，再做数据目录迁移，避免双开首启并发迁移。
         instance_lock = db.acquire_instance_lock()
     except db.InstanceLockError as exc:
         _startup_error("无法启动", str(exc))
@@ -115,6 +103,18 @@ def main() -> int:
         return 1
 
     try:
+        try:
+            db.prepare_data_home()
+        except db.DataHomeConflictError as exc:
+            _startup_error("发现两份租房数据", str(exc))
+            return 1
+        except db.DatabaseIntegrityError as exc:
+            _startup_error("数据库可能已损坏", str(exc))
+            return 1
+        except Exception as exc:
+            _startup_error("启动失败", f"无法准备数据目录：\n{exc}")
+            return 1
+
         try:
             db.init_db()
         except db.SchemaTooNewError as exc:

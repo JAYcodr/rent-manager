@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
 import type { RoomItem } from '../types/models'
+import { localTodayIso } from '../utils/format'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
@@ -28,8 +29,12 @@ const form = reactive({
   water_price: 4.5,
   hot_water_price: 22,
   electric_price: 0.85,
-  next_pay_date: new Date().toISOString().slice(0, 10),
+  start_date: localTodayIso(),
+  next_pay_date: localTodayIso(),
   end_date: '',
+  init_water: '' as string | number,
+  init_hot_water: '' as string | number,
+  init_electric: '' as string | number,
   notes: '',
 })
 
@@ -51,8 +56,12 @@ watch(
       form.water_price = r.water_price
       form.hot_water_price = r.hot_water_price
       form.electric_price = r.electric_price
+      form.start_date = r.start_date || ''
       form.next_pay_date = r.next_pay_date || ''
       form.end_date = r.end_date || ''
+      form.init_water = ''
+      form.init_hot_water = ''
+      form.init_electric = ''
       form.notes = r.notes || ''
     } else {
       form.room_no = ''
@@ -67,8 +76,12 @@ watch(
       form.water_price = 4.5
       form.hot_water_price = 22
       form.electric_price = 0.85
-      form.next_pay_date = new Date().toISOString().slice(0, 10)
+      form.start_date = localTodayIso()
+      form.next_pay_date = localTodayIso()
       form.end_date = ''
+      form.init_water = ''
+      form.init_hot_water = ''
+      form.init_electric = ''
       form.notes = ''
     }
   }
@@ -76,18 +89,30 @@ watch(
 
 function onConfirm() {
   if (!form.room_no.trim()) return
-  emit(
-    'submit',
-    {
-      ...form,
-      room_no: form.room_no.trim(),
-      tenant_name: form.tenant_name.trim(),
-      phone: form.phone.trim(),
-      fixed_fee_note: form.fixed_fee_note.trim(),
-      notes: form.notes.trim(),
-    },
-    props.editRoom?.id
-  )
+  const payload: Record<string, unknown> = {
+    room_no: form.room_no.trim(),
+    status: form.status,
+    tenant_name: form.tenant_name.trim(),
+    phone: form.phone.trim(),
+    monthly_rent: form.monthly_rent,
+    deposit: form.deposit,
+    pay_cycle: form.pay_cycle,
+    fixed_fee: form.fixed_fee,
+    fixed_fee_note: form.fixed_fee_note.trim(),
+    water_price: form.water_price,
+    hot_water_price: form.hot_water_price,
+    electric_price: form.electric_price,
+    start_date: form.start_date,
+    next_pay_date: form.next_pay_date,
+    end_date: form.end_date,
+    notes: form.notes.trim(),
+  }
+  if (!isEdit.value && form.status === '在租') {
+    if (form.init_water !== '' && form.init_water !== null) payload.init_water = Number(form.init_water)
+    if (form.init_hot_water !== '' && form.init_hot_water !== null) payload.init_hot_water = Number(form.init_hot_water)
+    if (form.init_electric !== '' && form.init_electric !== null) payload.init_electric = Number(form.init_electric)
+  }
+  emit('submit', payload, props.editRoom?.id)
 }
 </script>
 
@@ -100,10 +125,13 @@ function onConfirm() {
       </div>
       <div class="field">
         <label for="newRoomStatus">当前状态</label>
-        <select id="newRoomStatus" v-model="form.status">
+        <select id="newRoomStatus" v-model="form.status" :disabled="isEdit && editRoom?.status === '在租'">
           <option value="在租">在租</option>
           <option value="空置">空置</option>
         </select>
+        <div v-if="isEdit && editRoom?.status === '在租'" class="field-hint field-hint--muted">
+          如需变为空置，请使用「办理退租」以完成押金与账单结算
+        </div>
       </div>
       <template v-if="form.status === '在租'">
         <div class="field">
@@ -150,6 +178,10 @@ function onConfirm() {
       </div>
       <template v-if="form.status === '在租'">
         <div class="field">
+          <label for="newStartDate">起租日（退租核算依据）</label>
+          <input id="newStartDate" v-model="form.start_date" type="date" />
+        </div>
+        <div class="field">
           <label for="newNextPay">下次交租日</label>
           <input id="newNextPay" v-model="form.next_pay_date" type="date" />
         </div>
@@ -157,6 +189,20 @@ function onConfirm() {
           <label for="newEndDate">合同到期日（可选）</label>
           <input id="newEndDate" v-model="form.end_date" type="date" />
         </div>
+        <template v-if="!isEdit">
+          <div class="field">
+            <label for="newInitCold">初始冷水表底数（吨，可选）</label>
+            <input id="newInitCold" v-model="form.init_water" type="number" step="0.1" placeholder="例如：120.5" />
+          </div>
+          <div class="field">
+            <label for="newInitHot">初始热水表底数（吨，可选）</label>
+            <input id="newInitHot" v-model="form.init_hot_water" type="number" step="0.1" placeholder="例如：45.0" />
+          </div>
+          <div class="field">
+            <label for="newInitElec">初始电表底数（度，可选）</label>
+            <input id="newInitElec" v-model="form.init_electric" type="number" step="0.1" placeholder="例如：1050.0" />
+          </div>
+        </template>
       </template>
       <div class="field field--full">
         <label for="newNotes">房间备注（可选，如家具清单/特殊约定）</label>

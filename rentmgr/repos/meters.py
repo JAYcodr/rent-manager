@@ -544,3 +544,38 @@ def delete_meter_reading(reading_id: int) -> bool:
             "DELETE FROM meter_readings WHERE id = ?", (reading_id,)
         )
         return cursor.rowcount > 0
+
+
+def get_all_latest_utility_readings() -> dict[int, dict[str, dict | None]]:
+    """一次查询返回全部房源各自最新的冷水、电、热水表读数，避免 N+1 连接。"""
+    result: dict[int, dict[str, dict | None]] = {}
+    with get_connection() as conn:
+        for key, col in (
+            ("water", "water_reading"),
+            ("electric", "electric_reading"),
+            ("hot_water", "hot_water_reading"),
+        ):
+            rows = conn.execute(
+                f"""
+                SELECT m.room_id, m.id, m.record_date, m.{col} AS reading, m.notes
+                FROM meter_readings AS m
+                WHERE m.{col} IS NOT NULL
+                ORDER BY m.room_id ASC, m.record_date DESC, m.id DESC
+                """
+            ).fetchall()
+            seen_rooms: set[int] = set()
+            for row in rows:
+                rid = int(row["room_id"])
+                if rid in seen_rooms:
+                    continue
+                seen_rooms.add(rid)
+                entry = result.setdefault(
+                    rid, {"water": None, "electric": None, "hot_water": None}
+                )
+                entry[key] = {
+                    "id": int(row["id"]),
+                    "record_date": str(row["record_date"] or ""),
+                    "reading": float(row["reading"]),
+                    "notes": str(row["notes"] or ""),
+                }
+    return result

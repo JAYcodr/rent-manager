@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { RoomItem } from '../types/models'
-import { addMonthsIso } from '../utils/format'
+import { addMonthsIso, localTodayIso } from '../utils/format'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
@@ -25,7 +25,7 @@ watch(
 )
 
 const newEndDate = computed(() => {
-  const base = props.room?.end_date || new Date().toISOString().slice(0, 10)
+  const base = props.room?.end_date || localTodayIso()
   return addMonthsIso(base, months.value)
 })
 

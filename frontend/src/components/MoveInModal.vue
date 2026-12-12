@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, watch } from 'vue'
 import type { RoomItem } from '../types/models'
-import { addMonthsIso } from '../utils/format'
+import { addMonthsIso, localTodayIso } from '../utils/format'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
@@ -32,7 +32,7 @@ watch(
   () => props.room,
   (r) => {
     if (!r) return
-    const today = new Date().toISOString().slice(0, 10)
+    const today = localTodayIso()
     form.tenant_name = ''
     form.phone = ''
     form.monthly_rent = r.monthly_rent || 2000

@@ -13,7 +13,7 @@ from rentmgr.db.connection import get_connection
 from rentmgr.domain.constants import BILL_STATUSES_OPEN, ROOM_STATUS_RENTED, ROOM_STATUS_VACANT
 from rentmgr.domain.money import calc_utility_fee, money_float, quantize_money, sum_money
 from rentmgr.domain.norms import _norm_date, _norm_id, _norm_month
-from rentmgr.domain.rent import calculate_period_rent
+from rentmgr.domain.rent import calculate_period_rent, next_rent_period_for_room
 from rentmgr.repos.bills import list_bills
 from rentmgr.repos.meters import (
     _raise_if_meter_regression,
@@ -23,7 +23,7 @@ from rentmgr.repos.meters import (
 from rentmgr.repos.rooms import get_room, update_room
 from rentmgr.services.billing import create_bill_with_optional_reading
 from rentmgr.services.hooks import _crash_point
-from rentmgr.services.payments import bill_outstanding
+from rentmgr.services.payments import bill_outstanding, record_bill_payment
 
 
 def _reading(value: Any, field: str) -> float | None:
@@ -35,8 +35,31 @@ def _reading(value: Any, field: str) -> float | None:
     return number
 
 
-def _utility(previous: float | None, current: float | None, price: Any, label: str) -> tuple[float, float]:
-    if current is None or previous is None:
+def _utility(
+    previous: float | None,
+    current: float | None,
+    price: Any,
+    label: str,
+    *,
+    replaced: bool = False,
+    old_final: float | None = None,
+    new_start: float | None = None,
+) -> tuple[float, float]:
+    if current is None:
+        return 0.0, 0.0
+    if replaced:
+        old_part = quantize_money(0)
+        if previous is not None and old_final is not None:
+            if old_final < previous:
+                raise ValueError(f"{label}旧表最终读数不能小于上期底数")
+            old_part = quantize_money(old_final) - quantize_money(previous)
+        start_val = 0.0 if new_start is None else new_start
+        if current < start_val:
+            raise ValueError(f"{label}新表本次读数不能小于新表初始底数")
+        new_part = quantize_money(current) - quantize_money(start_val)
+        usage = money_float(old_part + new_part, f"{label}用量")
+        return usage, calc_utility_fee(usage, price)
+    if previous is None:
         return 0.0, 0.0
     if current < previous:
         raise ValueError(f"{label}本次读数不能小于上期底数")
@@ -44,13 +67,48 @@ def _utility(previous: float | None, current: float | None, price: Any, label: s
     return usage, calc_utility_fee(usage, price)
 
 
-def _latest_rent_end(room_id: int) -> str:
-    bills = list_bills(room_id=room_id)
-    ends = [
-        str(bill.get("rent_end_date") or "")
-        for bill in bills
-        if str(bill.get("rent_end_date") or "")
-    ]
+def _bill_belongs_to_current_tenant(bill: dict[str, Any], room: dict[str, Any]) -> bool:
+    """判断一条账单是否属于房间当前在租租客。
+
+    防止换租客后上一任租客的账单周期或未结欠款被算到现任租客头上。
+    """
+    room_start = str(room.get("start_date") or "").strip()
+    room_tenant = str(room.get("tenant_name") or "").strip()
+    bill_start = str(bill.get("rent_start_date") or "").strip()
+    bill_end = str(bill.get("rent_end_date") or "").strip()
+    bill_tenant = str(bill.get("tenant_name") or "").strip()
+
+    if room_tenant and bill_tenant and bill_tenant != room_tenant:
+        return False
+    if room_start:
+        if bill_end and bill_end < room_start:
+            return False
+        if bill_start and bill_start < room_start and not bill_end:
+            return False
+        if not bill_start and not bill_end:
+            due = str(bill.get("due_date") or "").strip()
+            if due and due < room_start:
+                return False
+    return True
+
+
+def _latest_rent_end(
+    room_id: int,
+    room: dict[str, Any] | None = None,
+    *,
+    before_month: str | None = None,
+    bills: list[dict[str, Any]] | None = None,
+) -> str:
+    all_bills = bills if bills is not None else list_bills(room_id=room_id)
+    ends: list[str] = []
+    for bill in all_bills:
+        if room is not None and not _bill_belongs_to_current_tenant(bill, room):
+            continue
+        if before_month and str(bill.get("bill_month") or "") >= before_month:
+            continue
+        rent_end = str(bill.get("rent_end_date") or "").strip()
+        if rent_end:
+            ends.append(rent_end)
     return max(ends) if ends else ""
 
 
@@ -69,11 +127,30 @@ def preview_checkout(
     if room.get("status") != ROOM_STATUS_RENTED:
         raise ValueError("只有在租房源可以办理退租")
     end = _norm_date(checkout_date, "checkout_date", required=True)
-    last_end = _latest_rent_end(int(room["id"]))
+    all_room_bills = list_bills(room_id=int(room["id"]))
+    tenant_bills = [b for b in all_room_bills if _bill_belongs_to_current_tenant(b, room)]
+    last_end = _latest_rent_end(int(room["id"]), room, bills=tenant_bills)
+    room_start = str(room.get("start_date") or "").strip()
+    has_unperioded_tenant_bill = any(
+        not str(b.get("rent_start_date") or "").strip()
+        or not str(b.get("rent_end_date") or "").strip()
+        for b in tenant_bills
+    )
     if last_end:
-        start = (dt.date.fromisoformat(last_end) + dt.timedelta(days=1)).isoformat()
+        candidate = (dt.date.fromisoformat(last_end) + dt.timedelta(days=1)).isoformat()
+        start = max(candidate, room_start) if room_start else candidate
     else:
-        start = str(room.get("start_date") or "") or end
+        if has_unperioded_tenant_bill:
+            raise ValueError(
+                "该房间存在未记录结算周期的历史账单，无法自动判断末期租金起算日。"
+                "请先补全历史账单周期或手动核算后再办理退租。"
+            )
+        if not room_start:
+            raise ValueError(
+                "该房间未填写起租日且无历史租金周期，无法自动核算末期房租。"
+                "请先编辑房间补全起租日后再办理退租。"
+            )
+        start = room_start
     create_final = start <= end
     rent_amount = 0.0
     rent_note = ""
@@ -93,17 +170,28 @@ def preview_checkout(
         electric_prev, electric_now, room.get("electric_price") or 0, "电"
     )
     hot_usage, hot_fee = _utility(hot_prev, hot_now, room.get("hot_water_price") or 0, "热水")
+    has_reading = any(
+        value is not None for value in (water_now, electric_now, hot_now)
+    )
+    utility_total = sum_money(
+        (water_fee, electric_fee, hot_fee), field="total_amount"
+    )
     fixed = money_float(room.get("fixed_fee") or 0, "fixed_fee") if create_final else 0.0
-    final_total = sum_money(
-        (rent_amount, water_fee, electric_fee, hot_fee, fixed), field="total_amount"
-    ) if create_final else 0.0
+    if create_final:
+        final_total = sum_money(
+            (rent_amount, water_fee, electric_fee, hot_fee, fixed), field="total_amount"
+        )
+    elif has_reading and utility_total > 0:
+        final_total = utility_total
+    else:
+        final_total = 0.0
     open_bills = [
         bill
-        for bill in list_bills(room_id=int(room["id"]))
+        for bill in tenant_bills
         if str(bill.get("status") or "") in BILL_STATUSES_OPEN
     ]
     unpaid = sum_money(
-        [bill_outstanding(bill) for bill in open_bills] + ([final_total] if create_final else []),
+        [bill_outstanding(bill) for bill in open_bills] + ([final_total] if final_total > 0 else []),
         field="unpaid_amount",
     )
     deposit = money_float(room.get("deposit") or 0, "deposit")
@@ -136,6 +224,8 @@ def preview_checkout(
         "fixed_fee": fixed,
         "final_total": final_total,
         "create_final": create_final,
+        "has_reading": has_reading,
+        "open_bill_ids": [int(b["id"]) for b in open_bills],
         "unpaid_amount": unpaid,
         "deposit": deposit,
         "deduction_amount": deduction,
@@ -160,11 +250,13 @@ def checkout_room(
     bill_id = None
     created = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_connection() as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        has_reading = any(
+            value is not None
+            for value in (preview["water"], preview["electric"], preview["hot_water"])
+        )
         if preview["create_final"]:
-            has_reading = any(
-                value is not None
-                for value in (preview["water"], preview["electric"], preview["hot_water"])
-            )
             _reading_id, bill_id = create_bill_with_optional_reading(
                 room_id=int(room["id"]),
                 bill_month=preview["checkout_date"][:7],
@@ -193,6 +285,74 @@ def checkout_room(
                 extra_fee_note=str(room.get("fixed_fee_note") or ""),
                 conn=conn,
             )
+        elif has_reading:
+            # P1-5：本月房租已出过账但填了末次水电读数，仍须保存退租抄表，有水电费则单出水电结算单。
+            if float(preview["final_total"] or 0) > 0:
+                _reading_id, bill_id = create_bill_with_optional_reading(
+                    room_id=int(room["id"]),
+                    bill_month=preview["checkout_date"][:7],
+                    rent_amount=0.0,
+                    water_usage=preview["water_usage"],
+                    water_fee=preview["water_fee"],
+                    electric_usage=preview["electric_usage"],
+                    electric_fee=preview["electric_fee"],
+                    hot_water_usage=preview["hot_water_usage"],
+                    hot_water_fee=preview["hot_water_fee"],
+                    other_fee=0.0,
+                    total_amount=preview["final_total"],
+                    due_date=preview["checkout_date"],
+                    reading_date=dt.date.today().isoformat(),
+                    prev_water_reading=preview["water_prev"],
+                    prev_electric_reading=preview["electric_prev"],
+                    current_water_reading=preview["water"],
+                    current_electric_reading=preview["electric"],
+                    prev_hot_water_reading=preview["hot_prev"],
+                    current_hot_water_reading=preview["hot_water"],
+                    rent_start_date="",
+                    rent_end_date="",
+                    rent_calc_note="退租水电结算",
+                    save_meter_reading=True,
+                    meter_notes="退租抄表",
+                    extra_fee_note="",
+                    conn=conn,
+                )
+            else:
+                add_meter_reading(
+                    int(room["id"]),
+                    dt.date.today().isoformat(),
+                    preview["water"],
+                    preview["electric"],
+                    "退租抄表",
+                    hot_water_reading=preview["hot_water"],
+                    conn=conn,
+                )
+
+        # P1-2：押金（扣除清洁/维修扣款后）参与抵扣的未结账单标记为押金抵扣结清，避免退租后被重复催收。
+        available_deposit = quantize_money(preview["deposit"]) - quantize_money(preview["deduction_amount"])
+        if available_deposit > 0:
+            settle_ids = list(preview.get("open_bill_ids") or [])
+            if bill_id is not None and int(bill_id) not in settle_ids:
+                settle_ids.append(int(bill_id))
+            for bid in settle_ids:
+                if available_deposit <= 0:
+                    break
+                row = conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone()
+                if row is None:
+                    continue
+                rem = quantize_money(bill_outstanding(dict(row)), "尚欠")
+                if rem <= 0:
+                    continue
+                offset = rem if available_deposit >= rem else available_deposit
+                record_bill_payment(
+                    bid,
+                    money_float(offset),
+                    paid_date=preview["checkout_date"],
+                    payment_method="押金抵扣",
+                    note="退租押金抵扣",
+                    conn=conn,
+                )
+                available_deposit -= offset
+
         cursor = conn.execute(
             """
             INSERT INTO settlements (
@@ -307,56 +467,84 @@ def batch_create_bills(bill_month: str, rows: list[dict[str, Any]]) -> dict[str,
         room = get_room(room_id)
         label = str((room or {}).get("room_no") or room_id)
         try:
-            if room is None or room.get("status") != ROOM_STATUS_RENTED:
-                raise ValueError("房源不在租")
-            existing = list_bills(room_id=room_id, bill_month=month)
-            if existing:
-                skipped.append({"room_no": label, "reason": "本月已有账单"})
-                continue
-            start, end = _batch_period(room, month)
-            preview = _batch_amounts(room, start, end, row)
-            has_reading = any(preview[key] is not None for key in ("water", "electric", "hot_water"))
-            _rid, bill_id = create_bill_with_optional_reading(
-                room_id=room_id,
-                bill_month=month,
-                rent_amount=preview["rent_amount"],
-                water_usage=preview["water_usage"],
-                water_fee=preview["water_fee"],
-                electric_usage=preview["electric_usage"],
-                electric_fee=preview["electric_fee"],
-                hot_water_usage=preview["hot_water_usage"],
-                hot_water_fee=preview["hot_water_fee"],
-                other_fee=preview["other_fee"],
-                total_amount=preview["total"],
-                due_date=str(room.get("next_pay_date") or end),
-                reading_date=dt.date.today().isoformat() if has_reading else "",
-                prev_water_reading=preview["water_prev"],
-                prev_electric_reading=preview["electric_prev"],
-                current_water_reading=preview["water"],
-                current_electric_reading=preview["electric"],
-                prev_hot_water_reading=preview["hot_prev"],
-                current_hot_water_reading=preview["hot_water"],
-                rent_start_date=start,
-                rent_end_date=end,
-                rent_calc_note=preview["rent_calc_note"],
-                save_meter_reading=has_reading,
-                meter_notes="批量抄表出账",
-                extra_fee_note=str(room.get("fixed_fee_note") or ""),
-            )
-            done.append({"room_no": label, "bill_id": bill_id, "total": preview["total"]})
+            with get_connection() as conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                room_row = conn.execute(
+                    "SELECT * FROM rooms WHERE id = ?", (room_id,)
+                ).fetchone()
+                room_cur = dict(room_row) if room_row is not None else None
+                if room_cur is None or room_cur.get("status") != ROOM_STATUS_RENTED:
+                    raise ValueError("房源不在租")
+                label = str(room_cur.get("room_no") or room_id)
+                existing_row = conn.execute(
+                    "SELECT id FROM bills WHERE room_id = ? AND bill_month = ? LIMIT 1",
+                    (room_id, month),
+                ).fetchone()
+                if existing_row is not None:
+                    skipped.append({"room_no": label, "reason": "本月已有账单"})
+                    continue
+                room_bills = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM bills WHERE room_id = ?", (room_id,)
+                    ).fetchall()
+                ]
+                start, end = _batch_period(room_cur, month, bills=room_bills)
+                preview = _batch_amounts(room_cur, start, end, row)
+                has_reading = any(
+                    preview[key] is not None for key in ("water", "electric", "hot_water")
+                )
+                _rid, bill_id = create_bill_with_optional_reading(
+                    room_id=room_id,
+                    bill_month=month,
+                    rent_amount=preview["rent_amount"],
+                    water_usage=preview["water_usage"],
+                    water_fee=preview["water_fee"],
+                    electric_usage=preview["electric_usage"],
+                    electric_fee=preview["electric_fee"],
+                    hot_water_usage=preview["hot_water_usage"],
+                    hot_water_fee=preview["hot_water_fee"],
+                    other_fee=preview["other_fee"],
+                    total_amount=preview["total"],
+                    due_date=str(room_cur.get("next_pay_date") or end),
+                    reading_date=dt.date.today().isoformat() if has_reading else "",
+                    prev_water_reading=preview["water_prev"],
+                    prev_electric_reading=preview["electric_prev"],
+                    current_water_reading=preview["water"],
+                    current_electric_reading=preview["electric"],
+                    prev_hot_water_reading=preview["hot_prev"],
+                    current_hot_water_reading=preview["hot_water"],
+                    rent_start_date=start,
+                    rent_end_date=end,
+                    rent_calc_note=preview["rent_calc_note"],
+                    save_meter_reading=has_reading,
+                    meter_notes="批量抄表出账",
+                    extra_fee_note=str(room_cur.get("fixed_fee_note") or ""),
+                    conn=conn,
+                )
+                done.append({"room_no": label, "bill_id": bill_id, "total": preview["total"]})
         except Exception as exc:
             skipped.append({"room_no": label, "reason": str(exc)})
     return {"done": done, "skipped": skipped, "total": len(rows)}
 
 
-def _batch_period(room: dict, month: str) -> tuple[str, str]:
-    from rentmgr.domain.rent import default_rent_period_for_pay_day
-
+def _batch_period(
+    room: dict, month: str, *, bills: list[dict[str, Any]] | None = None
+) -> tuple[str, str]:
     pay = str(room.get("next_pay_date") or room.get("start_date") or "")
     day = int(pay[8:10]) if len(pay) >= 10 and pay[8:10].isdigit() else 1
+    start_str = str(room.get("start_date") or "")
+    if len(start_str) >= 10 and start_str[8:10].isdigit():
+        start_day = int(start_str[8:10])
+        if start_day > day and day in (28, 29, 30):
+            day = start_day
     from rentmgr.repos.rooms import pay_cycle_months
 
-    return default_rent_period_for_pay_day(month, day, pay_cycle_months(room))
+    prev_end = _latest_rent_end(
+        int(room["id"]), room, before_month=month, bills=bills
+    )
+    return next_rent_period_for_room(month, day, pay_cycle_months(room), prev_rent_end=prev_end)
 
 
 def _batch_amounts(room: dict, start: str, end: str, row: dict[str, Any]) -> dict[str, Any]:
@@ -367,11 +555,34 @@ def _batch_amounts(room: dict, start: str, end: str, row: dict[str, Any]) -> dic
     water = _reading(row.get("water"), "水表读数")
     electric = _reading(row.get("electric"), "电表读数")
     hot = _reading(row.get("hot_water"), "热水表读数")
-    water_usage, water_fee = _utility(water_prev, water, room.get("water_price") or 0, "冷水")
-    electric_usage, electric_fee = _utility(
-        electric_prev, electric, room.get("electric_price") or 0, "电"
+    rep = row.get("meter_replacement") if isinstance(row.get("meter_replacement"), dict) else {}
+    water_usage, water_fee = _utility(
+        water_prev,
+        water,
+        room.get("water_price") or 0,
+        "冷水",
+        replaced=bool(rep.get("water_replaced")),
+        old_final=_reading(rep.get("water_old_final"), "冷水旧表终值"),
+        new_start=_reading(rep.get("water_new_start"), "冷水新表底数"),
     )
-    hot_usage, hot_fee = _utility(hot_prev, hot, room.get("hot_water_price") or 0, "热水")
+    electric_usage, electric_fee = _utility(
+        electric_prev,
+        electric,
+        room.get("electric_price") or 0,
+        "电",
+        replaced=bool(rep.get("electric_replaced")),
+        old_final=_reading(rep.get("electric_old_final"), "电旧表终值"),
+        new_start=_reading(rep.get("electric_new_start"), "电新表底数"),
+    )
+    hot_usage, hot_fee = _utility(
+        hot_prev,
+        hot,
+        room.get("hot_water_price") or 0,
+        "热水",
+        replaced=bool(rep.get("hot_water_replaced")),
+        old_final=_reading(rep.get("hot_water_old_final"), "热水旧表终值"),
+        new_start=_reading(rep.get("hot_water_new_start"), "热水新表底数"),
+    )
     rent = calculate_period_rent(room.get("monthly_rent") or 0, start, end)
     other = money_float(room.get("fixed_fee") or 0, "fixed_fee")
     total = sum_money(

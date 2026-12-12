@@ -290,8 +290,18 @@ _PRINT_AUTO_SCRIPT = """
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_APP_EXPORT_DIR = EXPORT_DIR
+
+
 def _ensure_export_dir(folder: str | os.PathLike[str] | None = None) -> str:
-    path = os.path.abspath(os.path.expanduser(os.fspath(folder or EXPORT_DIR)))
+    if folder is not None:
+        base = folder
+    elif EXPORT_DIR != _DEFAULT_APP_EXPORT_DIR:
+        base = EXPORT_DIR
+    else:
+        db_dir = os.path.dirname(os.path.abspath(str(getattr(db, "DB_PATH", "") or "")))
+        base = os.path.join(db_dir, "exports") if db_dir else EXPORT_DIR
+    path = os.path.abspath(os.path.expanduser(os.fspath(base)))
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -646,8 +656,12 @@ def _room_events(room: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     if next_pay_text:
         next_pay = _parse_date(next_pay_text, "下次交租日")
+        cycle_months = db.pay_cycle_months(room)
         try:
-            rent_amount = db.money_float(rent_value, "monthly_rent")
+            monthly_rent = db.money_float(rent_value, "monthly_rent")
+            rent_amount = db.money_float(
+                db.quantize_money(monthly_rent) * cycle_months, "period_rent"
+            )
         except (TypeError, ValueError, OverflowError):
             rent_amount = 0.0
         amount_part = (
@@ -661,7 +675,7 @@ def _room_events(room: Mapping[str, Any]) -> list[dict[str, Any]]:
                 f"房号：{room.get('room_no')}",
                 f"租客：{tenant}",
                 f"下次交租日：{next_pay.isoformat()}",
-                f"月租金：{rent_text}",
+                f"月租金：{rent_text}（每 {cycle_months} 个月一付，本期应交 ¥{rent_amount:.2f}）",
                 f"合同到期日：{end_text or '未填写'}",
             ]
         )
@@ -789,6 +803,9 @@ def export_bills_csv(
         "电费",
         "其他费用",
         "合计金额",
+        "已收金额",
+        "抹零金额",
+        "收款方式",
         "应交日期",
         "状态",
         "实收日期",
@@ -823,6 +840,9 @@ def export_bills_csv(
                     _csv_number(bill.get("electric_fee")),
                     _csv_number(bill.get("other_fee")),
                     _csv_number(bill.get("total_amount")),
+                    _csv_number(bill.get("paid_amount")),
+                    _csv_number(bill.get("waive_amount")),
+                    bill.get("payment_method", ""),
                     bill.get("due_date", ""),
                     bill.get("status", ""),
                     bill.get("paid_date", ""),
@@ -1124,8 +1144,11 @@ def export_settlement_html(data: dict) -> str:
 <p>计算：应退 = 押金 − 未结尚欠 − 扣款。</p>
 </body></html>
 """
-    filename = f"退租结算_{room.get('room_no')}_{data.get('checkout_date')}.html"
-    path = os.path.join(folder, filename)
+    stem = (
+        f"退租结算_{_safe_filename_part(room.get('room_no'), '房号')}_"
+        f"{_safe_filename_part(data.get('checkout_date'), '日期')}"
+    )
+    path = _unique_path(folder, stem, ".html")
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(document)
     return os.path.abspath(path)

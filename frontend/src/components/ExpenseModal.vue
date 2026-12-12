@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { localTodayIso } from '../utils/format'
 import ModalDialog from './ModalDialog.vue'
 
 const props = defineProps<{ open: boolean }>()
@@ -11,7 +12,7 @@ const emit = defineEmits<{
 const note = ref('')
 const amount = ref<number | null>(null)
 const category = ref('维修')
-const expenseDate = ref(new Date().toISOString().slice(0, 10))
+const expenseDate = ref(localTodayIso())
 
 watch(
   () => props.open,
@@ -20,7 +21,7 @@ watch(
       note.value = ''
       amount.value = null
       category.value = '维修'
-      expenseDate.value = new Date().toISOString().slice(0, 10)
+      expenseDate.value = localTodayIso()
     }
   }
 )

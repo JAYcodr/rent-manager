@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { api } from '../api/bridge'
 import type { CheckoutPreview, RoomItem } from '../types/models'
-import { formatMoney } from '../utils/format'
+import { formatMoney, localTodayIso } from '../utils/format'
 import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
@@ -26,7 +26,7 @@ const emit = defineEmits<{
   ]
 }>()
 
-const checkoutDate = ref(new Date().toISOString().slice(0, 10))
+const checkoutDate = ref(localTodayIso())
 const water = ref<number | null>(null)
 const hotWater = ref<number | null>(null)
 const electric = ref<number | null>(null)
@@ -70,7 +70,7 @@ watch(
   () => [props.open, props.room?.id],
   ([isOpen]) => {
     if (isOpen && props.room) {
-      checkoutDate.value = new Date().toISOString().slice(0, 10)
+      checkoutDate.value = localTodayIso()
       water.value = props.room.cold_reading
       hotWater.value = props.room.hot_reading
       electric.value = props.room.elec_reading

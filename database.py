@@ -417,9 +417,8 @@ def _run_self_test() -> int:
                     )
                 }
             check(
-                "V2 旧库升级到 V5",
+                "V2 旧库升级到最新结构版本",
                 version_now == _SCHEMA_VERSION
-                and version_now == 11
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(
@@ -1365,10 +1364,7 @@ def _run_self_test() -> int:
     finally:
         DB_PATH = original_db_path
 
-    print(f"\n全部自检通过：{passed} 项")
-    init_db()
-    print(f"正式数据库已初始化：{DB_PATH}")
-    print(f"文件大小：{os.path.getsize(DB_PATH)} 字节")
+    print(f"\n全部自检通过：{passed} 项（均在临时目录运行，未触碰正式数据目录）")
     return 0
 
 

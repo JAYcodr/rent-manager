@@ -9,7 +9,7 @@ import type {
   ReceiptPrefs,
   RoomItem,
 } from './types/models'
-import { formatMoney } from './utils/format'
+import { formatMoney, localCurrentMonth, localTodayIso } from './utils/format'
 import AddRoomModal from './components/AddRoomModal.vue'
 import AppIcon from './components/AppIcon.vue'
 import BackupModal from './components/BackupModal.vue'
@@ -35,9 +35,9 @@ const ready = ref(false)
 const loadError = ref('')
 
 const dashboard = ref<DashboardData>({
-  today: new Date().toISOString().slice(0, 10),
+  today: localTodayIso(),
   today_chinese: '',
-  current_month: new Date().toISOString().slice(0, 7),
+  current_month: localCurrentMonth(),
   kpis: {
     paid_this_month: 0,
     unpaid_amount: 0,
@@ -54,13 +54,13 @@ const dashboard = ref<DashboardData>({
 })
 const rooms = ref<RoomItem[]>([])
 const billingContext = ref<{ bill_month: string; occupied_rooms: RoomItem[]; recent_bills: BillItem[] }>({
-  bill_month: new Date().toISOString().slice(0, 7),
+  bill_month: localCurrentMonth(),
   occupied_rooms: [],
   recent_bills: [],
 })
 const ledger = ref<LedgerData>({
   year: new Date().getFullYear(),
-  current_month: new Date().toISOString().slice(0, 7),
+  current_month: localCurrentMonth(),
   month_kpis: { paid: 0, expenses: 0, net: 0, expense_count: 0 },
   year_summary: { year: new Date().getFullYear(), collected: 0, outstanding: 0, expenses: 0, net_income: 0 },
   expenses: [],
@@ -89,8 +89,10 @@ const showBackup = ref(false)
 const showSignPad = ref(false)
 const receiptBill = ref<BillItem | null>(null)
 const billingTargetRoomNo = ref('')
-const selectedBillingMonth = ref(new Date().toISOString().slice(0, 7))
+const selectedBillingMonth = ref(localCurrentMonth())
 const selectedLedgerYear = ref(new Date().getFullYear())
+const batchBusy = ref(false)
+const collectBusy = ref(false)
 
 // 二次确认弹窗状态（防误删、防误恢复）
 const confirmState = ref<{
@@ -251,6 +253,15 @@ async function handleCopyWechat(billId: number) {
   }
 }
 
+async function safeRefresh(): Promise<boolean> {
+  try {
+    await refreshAll()
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function handleCollectSubmit(payload: {
   billId: number
   amount: number
@@ -258,6 +269,8 @@ async function handleCollectSubmit(payload: {
   advanceNextPay: boolean
   paymentMethod: string
 }) {
+  if (collectBusy.value) return
+  collectBusy.value = true
   try {
     const res = await api.recordPayment(
       payload.billId,
@@ -267,57 +280,107 @@ async function handleCollectSubmit(payload: {
       payload.paymentMethod
     )
     collectBill.value = null
-    await refreshAll()
+    const okRefresh = await safeRefresh()
+    const suffix = okRefresh ? '' : '（界面刷新失败，请稍后重新打开页面）'
     showToast(
-      `已登记收款 ${formatMoney(payload.amount)}${res.settled ? '（已结清）' : ''}`,
+      `已登记收款 ${formatMoney(payload.amount)}${res.settled ? '（已结清）' : ''}${suffix}`,
       async () => {
         await api.undoBillPayment(payload.billId)
-        await refreshAll()
+        await safeRefresh()
         showToast('已撤回刚才的收款记录')
       }
     )
   } catch (err) {
     showToast(err instanceof Error ? err.message : '收款失败')
+  } finally {
+    collectBusy.value = false
   }
 }
 
 async function handleUndoPayment(billId: number) {
   try {
     await api.undoBillPayment(billId)
-    await refreshAll()
-    showToast('已撤销这笔账单的收款状态，重新记为未收')
+    const okRefresh = await safeRefresh()
+    showToast(
+      okRefresh
+        ? '已撤销这笔账单的收款状态，重新记为未收'
+        : '已撤销收款，但刷新列表失败，请稍后刷新'
+    )
   } catch (err) {
     showToast(err instanceof Error ? err.message : '撤销失败')
   }
 }
 
 async function handleCreateBill(payload: Record<string, unknown>, copyWechat: boolean) {
+  let res: { bill_id: number; reading_id: number; bill: BillItem }
   try {
-    const res = await api.createBill(payload)
-    await refreshAll()
-    if (copyWechat && res.bill_id) {
-      const text = await api.getWechatText(res.bill_id)
-      await api.copyToClipboard(text)
-      showToast('已生成账单并复制微信通知文案，直接粘贴发租客即可！')
-    } else {
-      showToast('已保存账单')
-    }
+    res = await api.createBill(payload)
   } catch (err) {
     showToast(err instanceof Error ? err.message : '生成账单失败')
+    return
+  }
+  const okRefresh = await safeRefresh()
+  if (copyWechat && res.bill_id) {
+    try {
+      const text = await api.getWechatText(res.bill_id)
+      await api.copyToClipboard(text)
+      showToast(
+        okRefresh
+          ? '已生成账单并复制微信通知文案，直接粘贴发租客即可！'
+          : '账单已保存并复制通知文案，但刷新列表失败'
+      )
+    } catch {
+      showToast('账单已保存，但复制微信通知失败')
+    }
+  } else {
+    showToast(okRefresh ? '已保存账单' : '账单已保存，但刷新列表失败，请稍后刷新')
   }
 }
 
+async function handleEditBill(billId: number, payload: Record<string, unknown>) {
+  try {
+    await api.updateBillInfo(billId, payload)
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '补录水电失败')
+    return
+  }
+  const okRefresh = await safeRefresh()
+  showToast(okRefresh ? '已更新账单水电与合计金额' : '已保存补录，但刷新列表失败')
+}
+
 async function handleBatchBilling(month: string) {
+  if (batchBusy.value) return
+  batchBusy.value = true
   try {
     const res = await api.batchCreateBills(month)
-    await refreshAll()
+    const okRefresh = await safeRefresh()
+    const skippedList = res.skipped || []
+    const realErrors = skippedList.filter((item) => item.reason && item.reason !== '本月已有账单')
     if (res.created_count === 0) {
-      showToast('本月所有在租房间都已经出过账单了，已自动跳过重复出账！')
+      if (realErrors.length > 0) {
+        const detail = realErrors
+          .slice(0, 2)
+          .map((e) => `${e.room_no}室：${e.reason}`)
+          .join('；')
+        showToast(`未生成新账单，${realErrors.length} 户异常：${detail}`)
+      } else {
+        showToast('本月所有在租房间都已经出过账单了，已自动跳过重复出账！')
+      }
+    } else if (realErrors.length > 0) {
+      showToast(
+        `已批量生成 ${res.created_count} 户账单；另有 ${realErrors.length} 户失败（如 ${realErrors[0].room_no}室：${realErrors[0].reason}）`
+      )
     } else {
-      showToast(`已一键批量生成 ${res.created_count} 户本月账单，重复房间已自动跳过！`)
+      showToast(
+        okRefresh
+          ? `已一键批量生成 ${res.created_count} 户本月账单，重复房间已自动跳过！`
+          : `已批量生成 ${res.created_count} 户账单，但刷新列表失败`
+      )
     }
   } catch (err) {
     showToast(err instanceof Error ? err.message : '批量出账失败')
+  } finally {
+    batchBusy.value = false
   }
 }
 
@@ -694,6 +757,7 @@ async function handleSavePayee(name: string) {
           :receipt-prefs="receiptPrefs"
           :initial-room-no="billingTargetRoomNo"
           :current-month="billingContext.bill_month"
+          :batch-busy="batchBusy"
           @create-bill="handleCreateBill"
           @batch-billing="handleBatchBilling"
           @month-change="handleBillingMonthChange"
@@ -702,6 +766,7 @@ async function handleSavePayee(name: string) {
           @open-sign-pad="showSignPad = true"
           @undo-payment="handleUndoPayment"
           @delete-bill="handleDeleteBill"
+          @edit-bill="handleEditBill"
           @print-bill="handlePrintBill"
           @copy-wechat="handleCopyWechat"
           @export-excel="handleExportExcel"
@@ -721,6 +786,7 @@ async function handleSavePayee(name: string) {
     <CollectModal
       :open="Boolean(collectBill)"
       :bill="collectBill"
+      :busy="collectBusy"
       @close="collectBill = null"
       @submit="handleCollectSubmit"
     />

@@ -58,7 +58,7 @@ const chartBars = computed(() => {
     <div class="kpi-grid">
       <article class="kpi kpi--paid">
         <div class="kpi-top">
-          <span class="kpi-label">本月实收房租</span>
+          <span class="kpi-label">{{ ledger.current_month }} 实收房租</span>
           <span class="kpi-icon"><AppIcon name="banknote" /></span>
         </div>
         <div class="kpi-value"><MoneyText :value="ledger.month_kpis.paid" /></div>
@@ -70,7 +70,7 @@ const chartBars = computed(() => {
 
       <article class="kpi kpi--out">
         <div class="kpi-top">
-          <span class="kpi-label">本月维修与支出</span>
+          <span class="kpi-label">{{ ledger.current_month }} 维修与支出</span>
           <span class="kpi-icon"><AppIcon name="wrench" /></span>
         </div>
         <div class="kpi-value"><MoneyText :value="ledger.month_kpis.expenses" /></div>
@@ -82,7 +82,7 @@ const chartBars = computed(() => {
 
       <article class="kpi kpi--net">
         <div class="kpi-top">
-          <span class="kpi-label">本月净到手</span>
+          <span class="kpi-label">{{ ledger.current_month }} 净到手</span>
           <span class="kpi-icon"><AppIcon name="trendingUp" /></span>
         </div>
         <div class="kpi-value"><MoneyText :value="ledger.month_kpis.net" /></div>
@@ -96,7 +96,7 @@ const chartBars = computed(() => {
     <div class="grid-2">
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title"><AppIcon name="chart" />近 6 个月实收走势</div>
+          <div class="panel-title"><AppIcon name="chart" />{{ ledger.year }} 年收款走势（截至 {{ ledger.current_month }}）</div>
           <span class="pill pill-ink pill-plain">单位：元</span>
         </div>
         <div class="panel-body">

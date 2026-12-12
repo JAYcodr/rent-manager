@@ -94,11 +94,12 @@ class InstanceLock:
                 handle.close()
             except OSError:
                 pass
-            try:
-                os.remove(self.lock_path)
-            except OSError:
-                # Windows 上偶发占用或残留；不影响下次启动（靠 OS 锁判定）。
-                pass
+            if os.name == "nt":
+                try:
+                    os.remove(self.lock_path)
+                except OSError:
+                    # Windows 上偶发占用或残留；不影响下次启动（靠 OS 锁判定）。
+                    pass
 
     def __enter__(self) -> "InstanceLock":
         self.acquire()

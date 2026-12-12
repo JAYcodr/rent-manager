@@ -108,6 +108,8 @@ def create_bill_with_optional_reading(
 
 
 def _create_bill_on_connection(conn, **fields) -> tuple[int | None, int]:
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     room_id = fields["room_id"]
     bill_month = fields["bill_month"]
     rent_amount = fields["rent_amount"]

@@ -8,6 +8,7 @@ import ModalDialog from './ModalDialog.vue'
 const props = defineProps<{
   open: boolean
   bill: BillItem | null
+  busy?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -74,7 +75,7 @@ function fillHalf() {
 }
 
 function onConfirm() {
-  if (!props.bill || isOverpay.value || isEmptySubmit.value) return
+  if (!props.bill || props.busy || isOverpay.value || isEmptySubmit.value) return
   emit('submit', {
     billId: props.bill.id,
     amount: Number(amount.value) || 0,
@@ -124,7 +125,7 @@ function onConfirm() {
             <option value="微信">微信</option>
             <option value="支付宝">支付宝</option>
             <option value="现金">现金</option>
-            <option value="银行转账">银行转账</option>
+            <option value="转账">银行转账</option>
           </select>
         </div>
       </div>
@@ -159,10 +160,10 @@ function onConfirm() {
       <button
         type="button"
         class="btn btn-success btn-lg"
-        :disabled="isOverpay || isEmptySubmit"
+        :disabled="busy || isOverpay || isEmptySubmit"
         @click="onConfirm"
       >
-        <AppIcon name="check" />确认已收到钱
+        <AppIcon name="check" />{{ busy ? '登记中…' : '确认已收到钱' }}
       </button>
     </template>
   </ModalDialog>

@@ -90,10 +90,15 @@ export const api = {
   createBill: (payload: Record<string, unknown>) =>
     callApi<{ bill_id: number; reading_id: number; bill: BillItem }>('create_bill', payload),
   batchCreateBills: (billMonth?: string) =>
-    callApi<{ created_count: number; skipped_count: number; created_bill_ids: number[] }>(
-      'batch_create_bills',
-      billMonth ?? null
-    ),
+    callApi<{
+      created_count: number
+      skipped_count: number
+      created_bill_ids: number[]
+      done?: Array<{ room_no: string; bill_id: number; total: number }>
+      skipped?: Array<{ room_no: string; reason: string }>
+    }>('batch_create_bills', billMonth ?? null),
+  updateBillInfo: (billId: number, payload: Record<string, unknown>) =>
+    callApi<BillItem>('update_bill_info', billId, payload),
   getWechatText: (billId: number) => callApi<string>('get_wechat_text', billId),
   copyToClipboard: (text: string) => callApi<boolean>('copy_to_clipboard', text),
   deleteBill: (billId: number) => callApi<boolean>('delete_bill', billId),

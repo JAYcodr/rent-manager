@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { BillItem, ReceiptPrefs, RoomItem } from '../types/models'
-import { amountToChineseUpper, computeBillPreview, formatMoney } from '../utils/format'
+import { amountToChineseUpper, computeBillPreview, formatMoney, localCurrentMonth } from '../utils/format'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ModalDialog from '../components/ModalDialog.vue'
 import ReceiptStamp from '../components/ReceiptStamp.vue'
 
 const props = defineProps<{
@@ -12,6 +13,7 @@ const props = defineProps<{
   receiptPrefs: ReceiptPrefs
   initialRoomNo?: string
   currentMonth: string
+  batchBusy?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -23,21 +25,68 @@ const emit = defineEmits<{
   openSignPad: []
   undoPayment: [billId: number]
   deleteBill: [bill: BillItem]
+  editBill: [billId: number, payload: Record<string, unknown>]
   printBill: [billId: number]
   copyWechat: [billId: number]
   exportExcel: [month: string]
 }>()
 
 const selectedRoomNo = ref('')
-const billMonth = ref(props.currentMonth || new Date().toISOString().slice(0, 7))
+const billMonth = ref(props.currentMonth || localCurrentMonth())
 const dueDate = ref('')
 const coldReading = ref<number>(0)
 const hotReading = ref<number>(0)
 const elecReading = ref<number>(0)
 const extraFee = ref<number>(0)
+const coldSwapped = ref(false)
+const oldColdFinal = ref<number>(0)
+const newColdStart = ref<number>(0)
+const hotSwapped = ref(false)
+const oldHotFinal = ref<number>(0)
+const newHotStart = ref<number>(0)
 const elecSwapped = ref(false)
 const oldElecFinal = ref<number>(0)
 const newElecStart = ref<number>(0)
+
+// P2-7：补录水电 / 编辑未收账单弹窗状态
+const editingBill = ref<BillItem | null>(null)
+const editBillForm = reactive({
+  water_usage: 0,
+  water_fee: 0,
+  hot_water_usage: 0,
+  hot_water_fee: 0,
+  electric_usage: 0,
+  electric_fee: 0,
+  other_fee: 0,
+  extra_fee_note: '',
+})
+
+function openEditBill(b: BillItem) {
+  editingBill.value = b
+  editBillForm.water_usage = Number(b.water_usage || 0)
+  editBillForm.water_fee = Number(b.water_fee || 0)
+  editBillForm.hot_water_usage = Number(b.hot_water_usage || 0)
+  editBillForm.hot_water_fee = Number(b.hot_water_fee || 0)
+  editBillForm.electric_usage = Number(b.electric_usage || 0)
+  editBillForm.electric_fee = Number(b.electric_fee || 0)
+  editBillForm.other_fee = Number(b.other_fee || 0)
+  editBillForm.extra_fee_note = b.extra_fee_note || ''
+}
+
+function submitEditBill() {
+  if (!editingBill.value) return
+  emit('editBill', editingBill.value.id, {
+    water_usage: Number(editBillForm.water_usage) || 0,
+    water_fee: Number(editBillForm.water_fee) || 0,
+    hot_water_usage: Number(editBillForm.hot_water_usage) || 0,
+    hot_water_fee: Number(editBillForm.hot_water_fee) || 0,
+    electric_usage: Number(editBillForm.electric_usage) || 0,
+    electric_fee: Number(editBillForm.electric_fee) || 0,
+    other_fee: Number(editBillForm.other_fee) || 0,
+    extra_fee_note: editBillForm.extra_fee_note.trim(),
+  })
+  editingBill.value = null
+}
 
 const currentRoom = computed(
   () => props.occupiedRooms.find((r) => r.room_no === selectedRoomNo.value) ?? props.occupiedRooms[0] ?? null
@@ -55,6 +104,12 @@ function syncRoomDefaults(r: RoomItem | null) {
   elecReading.value = r.elec_reading ?? 0
   extraFee.value = 0
   dueDate.value = r.next_pay_date || `${billMonth.value}-01`
+  coldSwapped.value = false
+  oldColdFinal.value = r.cold_reading ?? 0
+  newColdStart.value = 0
+  hotSwapped.value = false
+  oldHotFinal.value = r.hot_reading ?? 0
+  newHotStart.value = 0
   elecSwapped.value = false
   oldElecFinal.value = r.elec_reading ?? 0
   newElecStart.value = 0
@@ -105,11 +160,11 @@ const meterRegressionMsg = computed(() => {
   const r = currentRoom.value
   if (!r) return ''
   const errs: string[] = []
-  if (r.cold_reading !== null && (Number(coldReading.value) || 0) < r.cold_reading) {
-    errs.push(`冷水表本次读数（${coldReading.value}）小于上期底数（${r.cold_reading}）`)
+  if (!coldSwapped.value && r.cold_reading !== null && (Number(coldReading.value) || 0) < r.cold_reading) {
+    errs.push(`冷水表本次读数（${coldReading.value}）小于上期底数（${r.cold_reading}），若换过冷水表请勾选下方换表选项`)
   }
-  if (r.hot_reading !== null && (Number(hotReading.value) || 0) < r.hot_reading) {
-    errs.push(`热水表本次读数（${hotReading.value}）小于上期底数（${r.hot_reading}）`)
+  if (!hotSwapped.value && r.hot_reading !== null && (Number(hotReading.value) || 0) < r.hot_reading) {
+    errs.push(`热水表本次读数（${hotReading.value}）小于上期底数（${r.hot_reading}），若换过热水表请勾选下方换表选项`)
   }
   if (!elecSwapped.value && r.elec_reading !== null && (Number(elecReading.value) || 0) < r.elec_reading) {
     errs.push(`电表本次读数（${elecReading.value}）小于上期底数（${r.elec_reading}），若换过电表请勾选下方换表选项`)
@@ -128,7 +183,8 @@ const preview = computed(() => {
   }
   const cycleM = r.pay_cycle_months || 1
   const rent = +(r.monthly_rent * cycleM).toFixed(2)
-  const fixed = +(r.fixed_fee * cycleM).toFixed(2)
+  // 固定杂费按「每张账单收一次」，与批量出账、退租结算、旧 Tk 端保持一致，不乘付款周期。
+  const fixed = +Number(r.fixed_fee || 0).toFixed(2)
   return computeBillPreview({
     rent,
     fixed,
@@ -142,6 +198,12 @@ const preview = computed(() => {
     currElec: Number(elecReading.value) || 0,
     elecRate: r.electric_price || 0,
     extra: Number(extraFee.value) || 0,
+    coldSwapped: coldSwapped.value,
+    oldColdFinal: Number(oldColdFinal.value) || 0,
+    newColdStart: Number(newColdStart.value) || 0,
+    hotSwapped: hotSwapped.value,
+    oldHotFinal: Number(oldHotFinal.value) || 0,
+    newHotStart: Number(newHotStart.value) || 0,
     elecSwapped: elecSwapped.value,
     oldElecFinal: Number(oldElecFinal.value) || 0,
     newElecStart: Number(newElecStart.value) || 0,
@@ -157,20 +219,30 @@ const rentTotal = computed(() => {
 const fixedTotal = computed(() => {
   const r = currentRoom.value
   if (!r) return 0
-  return +(r.fixed_fee * (r.pay_cycle_months || 1)).toFixed(2)
+  return +Number(r.fixed_fee || 0).toFixed(2)
 })
 
 function submitBill(copyWechat: boolean) {
   const r = currentRoom.value
   if (!r) return
   const p = preview.value
-  const meterReplacement = elecSwapped.value
-    ? {
-        electric_replaced: true,
-        electric_old_final: Number(oldElecFinal.value) || (r.elec_reading ?? 0),
-        electric_new_start: Number(newElecStart.value) || 0,
-      }
-    : null
+  const meterReplacement: Record<string, unknown> = {}
+  if (coldSwapped.value) {
+    meterReplacement.water_replaced = true
+    meterReplacement.water_old_final = Number(oldColdFinal.value) || (r.cold_reading ?? 0)
+    meterReplacement.water_new_start = Number(newColdStart.value) || 0
+  }
+  if (hotSwapped.value) {
+    meterReplacement.hot_water_replaced = true
+    meterReplacement.hot_water_old_final = Number(oldHotFinal.value) || (r.hot_reading ?? 0)
+    meterReplacement.hot_water_new_start = Number(newHotStart.value) || 0
+  }
+  if (elecSwapped.value) {
+    meterReplacement.electric_replaced = true
+    meterReplacement.electric_old_final = Number(oldElecFinal.value) || (r.elec_reading ?? 0)
+    meterReplacement.electric_new_start = Number(newElecStart.value) || 0
+  }
+  const replacementPayload = Object.keys(meterReplacement).length ? meterReplacement : null
   emit(
     'createBill',
     {
@@ -193,7 +265,7 @@ function submitBill(copyWechat: boolean) {
       current_hot_water_reading: Number(hotReading.value) || 0,
       current_electric_reading: Number(elecReading.value) || 0,
       save_meter_reading: true,
-      meter_replacement: meterReplacement,
+      meter_replacement: replacementPayload,
     },
     copyWechat
   )
@@ -209,8 +281,13 @@ function submitBill(copyWechat: boolean) {
           自动跳过本月已出账的房间，先把固定房租账单批量建好，水电表可以后面再补录。
         </div>
       </div>
-      <button type="button" class="btn btn-primary btn-lg" @click="emit('batchBilling', billMonth)">
-        一键批量出账（{{ needBatchCount }} 户待出）
+      <button
+        type="button"
+        class="btn btn-primary btn-lg"
+        :disabled="batchBusy || needBatchCount === 0"
+        @click="emit('batchBilling', billMonth)"
+      >
+        {{ batchBusy ? '正在批量出账…' : `一键批量出账（${needBatchCount} 户待出）` }}
       </button>
     </div>
 
@@ -278,6 +355,36 @@ function submitBill(copyWechat: boolean) {
 
             <div class="field field--full sub-box">
               <label class="check">
+                <input v-model="coldSwapped" type="checkbox" />
+                <span>这个月中途换过冷水表？（勾选后按「旧表终值 + 新表读数」合并算账）</span>
+              </label>
+              <div v-if="coldSwapped" class="form-grid" style="margin-top: var(--s-3); margin-bottom: var(--s-3)">
+                <div class="field">
+                  <label for="inOldColdFinal">旧冷水表最终读数</label>
+                  <input id="inOldColdFinal" v-model.number="oldColdFinal" type="number" step="0.1" />
+                </div>
+                <div class="field">
+                  <label for="inNewColdStart">新冷水表初始底数</label>
+                  <input id="inNewColdStart" v-model.number="newColdStart" type="number" step="0.1" />
+                </div>
+              </div>
+
+              <label class="check" style="margin-top: var(--s-2)">
+                <input v-model="hotSwapped" type="checkbox" />
+                <span>这个月中途换过热水表？（勾选后按「旧表终值 + 新表读数」合并算账）</span>
+              </label>
+              <div v-if="hotSwapped" class="form-grid" style="margin-top: var(--s-3); margin-bottom: var(--s-3)">
+                <div class="field">
+                  <label for="inOldHotFinal">旧热水表最终读数</label>
+                  <input id="inOldHotFinal" v-model.number="oldHotFinal" type="number" step="0.1" />
+                </div>
+                <div class="field">
+                  <label for="inNewHotStart">新热水表初始底数</label>
+                  <input id="inNewHotStart" v-model.number="newHotStart" type="number" step="0.1" />
+                </div>
+              </div>
+
+              <label class="check" style="margin-top: var(--s-2)">
                 <input v-model="elecSwapped" type="checkbox" />
                 <span>这个月中途换过电表？（勾选后自动按「旧表终值 + 新表读数」合并算账）</span>
               </label>
@@ -463,6 +570,14 @@ function submitBill(copyWechat: boolean) {
                   <button
                     v-if="b.paid_amount === 0 && b.waive_amount === 0"
                     type="button"
+                    class="btn"
+                    @click="openEditBill(b)"
+                  >
+                    补录水电
+                  </button>
+                  <button
+                    v-if="b.paid_amount === 0 && b.waive_amount === 0"
+                    type="button"
                     class="btn btn-danger-soft"
                     @click="emit('deleteBill', b)"
                   >
@@ -475,5 +590,50 @@ function submitBill(copyWechat: boolean) {
         </table>
       </div>
     </div>
+
+    <ModalDialog
+      :open="Boolean(editingBill)"
+      :title="editingBill ? `补录水电 · ${editingBill.room_no} 室 ${editingBill.bill_month}` : '补录水电'"
+      @close="editingBill = null"
+    >
+      <div v-if="editingBill" class="form-grid">
+        <div class="field">
+          <label for="ebColdUse">冷水用量（吨）</label>
+          <input id="ebColdUse" v-model.number="editBillForm.water_usage" type="number" step="0.1" />
+        </div>
+        <div class="field">
+          <label for="ebColdFee">冷水费（元）</label>
+          <input id="ebColdFee" v-model.number="editBillForm.water_fee" type="number" step="0.01" />
+        </div>
+        <div class="field">
+          <label for="ebHotUse">热水用量（吨）</label>
+          <input id="ebHotUse" v-model.number="editBillForm.hot_water_usage" type="number" step="0.1" />
+        </div>
+        <div class="field">
+          <label for="ebHotFee">热水费（元）</label>
+          <input id="ebHotFee" v-model.number="editBillForm.hot_water_fee" type="number" step="0.01" />
+        </div>
+        <div class="field">
+          <label for="ebElecUse">用电量（度）</label>
+          <input id="ebElecUse" v-model.number="editBillForm.electric_usage" type="number" step="0.1" />
+        </div>
+        <div class="field">
+          <label for="ebElecFee">电费（元）</label>
+          <input id="ebElecFee" v-model.number="editBillForm.electric_fee" type="number" step="0.01" />
+        </div>
+        <div class="field">
+          <label for="ebOtherFee">固定杂费 / 临时费用（元）</label>
+          <input id="ebOtherFee" v-model.number="editBillForm.other_fee" type="number" step="0.01" />
+        </div>
+        <div class="field">
+          <label for="ebNote">费用备注（可选）</label>
+          <input id="ebNote" v-model="editBillForm.extra_fee_note" type="text" placeholder="如物业、补录水电" />
+        </div>
+      </div>
+      <template #footer>
+        <button type="button" class="btn" @click="editingBill = null">取消</button>
+        <button type="button" class="btn btn-primary" @click="submitEditBill">保存补录</button>
+      </template>
+    </ModalDialog>
   </div>
 </template>
