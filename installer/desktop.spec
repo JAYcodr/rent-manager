@@ -8,7 +8,7 @@ pywebview / clr 的 PyInstaller hook 由 pywebview 与 hooks-contrib 提供，
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("../frontend/dist", "frontend/dist")]
+datas = [("../frontend/dist", "frontend/dist"), ("app.ico", ".")]
 binaries = []
 hiddenimports = collect_submodules("rentmgr")
 

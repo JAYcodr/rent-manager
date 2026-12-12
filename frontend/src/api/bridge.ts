@@ -20,10 +20,16 @@ declare global {
 }
 
 function getNativeApi(): PyWebViewApi | null {
-  return window.pywebview?.api ?? null
+  const api = window.pywebview?.api
+  // pywebview 会先挂一个空的 api 对象，方法随后才注入；空对象不算就绪
+  if (!api || Object.keys(api).length === 0) return null
+  return api
 }
 
-export async function waitForPywebview(timeoutMs = 3000): Promise<boolean> {
+// WebView2 冷启动首次注入桥接常常超过 3 秒，等太短会误判成「未就绪」
+const READY_TIMEOUT_MS = 15000
+
+export async function waitForPywebview(timeoutMs = READY_TIMEOUT_MS): Promise<boolean> {
   if (getNativeApi()) return true
   return new Promise((resolve) => {
     const start = Date.now()
@@ -47,7 +53,17 @@ export async function waitForPywebview(timeoutMs = 3000): Promise<boolean> {
 }
 
 async function callApi<T>(method: string, ...args: unknown[]): Promise<T> {
-  const native = getNativeApi()
+  let native = getNativeApi()
+  if (!native || typeof native[method] !== 'function') {
+    // 首屏可能早于桥接注入，这里按「方法可用」为准再等一次
+    const deadline = Date.now() + READY_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      native = getNativeApi()
+      if (native && typeof native[method] === 'function') break
+      await new Promise((resolve) => window.setTimeout(resolve, 50))
+    }
+    native = getNativeApi()
+  }
   if (!native || typeof native[method] !== 'function') {
     throw new Error(`桌面服务未就绪（${method}），请在租房管家桌面端中运行`)
   }

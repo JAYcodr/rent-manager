@@ -131,6 +131,25 @@ def _run_selftest() -> int:
         db.DB_PATH = old_db_path
 
 
+def _resolve_icon_path() -> str | None:
+    """窗口图标：打包后从 exe 同级取，源码运行时从 installer/ 取。
+
+    不传时 pywebview 会退回 ``sys.executable`` 的图标，源码运行就会显示
+    Python 的蛇形图标，看起来不像正式程序。
+    """
+    bases: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bases.append(Path(meipass))
+    bases.append(Path(__file__).resolve().parent)
+    for base in bases:
+        for rel in ("app.ico", os.path.join("installer", "app.ico")):
+            candidate = base / rel
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return _run_selftest()
@@ -199,6 +218,7 @@ def main() -> int:
         webview.start(
             debug=bool(os.environ.get("RENTMGR_DEBUG")),
             http_server=use_http_server,
+            icon=_resolve_icon_path(),
         )
         return 0
     finally:
