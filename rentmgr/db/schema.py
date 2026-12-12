@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 11
+_SCHEMA_VERSION = 12
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -183,6 +183,15 @@ CREATE TABLE IF NOT EXISTS meter_readings (
     electric_reading REAL,
     hot_water_reading REAL,
     notes            TEXT    NOT NULL DEFAULT '',
+    water_replaced   INTEGER NOT NULL DEFAULT 0,
+    water_old_final  REAL,
+    water_new_start  REAL,
+    electric_replaced INTEGER NOT NULL DEFAULT 0,
+    electric_old_final REAL,
+    electric_new_start REAL,
+    hot_water_replaced INTEGER NOT NULL DEFAULT 0,
+    hot_water_old_final REAL,
+    hot_water_new_start REAL,
     FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
 );
 
@@ -238,6 +247,22 @@ CREATE TABLE IF NOT EXISTS settlements (
     created_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS bill_payments (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    bill_id        INTEGER NOT NULL,
+    amount         REAL    NOT NULL DEFAULT 0,
+    paid_date      TEXT    NOT NULL DEFAULT '',
+    payment_method TEXT    NOT NULL DEFAULT '',
+    note           TEXT    NOT NULL DEFAULT '',
+    created_at     TEXT    NOT NULL DEFAULT '',
+    FOREIGN KEY (bill_id) REFERENCES bills (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_bill_payments_date
+    ON bill_payments (paid_date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bill_payments_bill
+    ON bill_payments (bill_id, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_rooms_status_pay
     ON rooms (status, next_pay_date);
@@ -397,64 +422,6 @@ def _rebuild_meter_readings_nullable(conn: sqlite3.Connection) -> None:
     for sql in index_sqls:
         if sql:
             conn.execute(sql)
-
-
-def _unique_backup_path(db_path: str, from_version: int) -> str:
-    """生成不冲突的备份路径（含微秒；若仍冲突则追加序号）。"""
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    base = (
-        f"{db_path}.pre-v{_SCHEMA_VERSION}-from-v{from_version}-{stamp}.bak"
-    )
-    if not os.path.exists(base):
-        return base
-    index = 1
-    while True:
-        candidate = f"{base}.{index}"
-        if not os.path.exists(candidate):
-            return candidate
-        index += 1
-
-
-def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
-    """升级前用 sqlite3 在线 backup API 完整备份（含 WAL 可见内容）。
-
-    失败时返回 None（不阻断升级）。不再使用 shutil.copy2，避免漏 -wal/-shm
-    以及同秒覆写。
-    """
-    if from_version <= 0 or not os.path.isfile(db_path):
-        return None
-    backup_path = _unique_backup_path(db_path, from_version)
-    source: sqlite3.Connection | None = None
-    destination: sqlite3.Connection | None = None
-    try:
-        source = sqlite3.connect(db_path)
-        destination = sqlite3.connect(backup_path)
-        source.backup(destination)
-    except (OSError, sqlite3.Error):
-        if destination is not None:
-            try:
-                destination.close()
-            except sqlite3.Error:
-                pass
-            destination = None
-        if os.path.isfile(backup_path):
-            try:
-                os.remove(backup_path)
-            except OSError:
-                pass
-        return None
-    finally:
-        if destination is not None:
-            try:
-                destination.close()
-            except sqlite3.Error:
-                pass
-        if source is not None:
-            try:
-                source.close()
-            except sqlite3.Error:
-                pass
-    return backup_path
 
 
 def _recover_interrupted_bill_rebuild(conn: sqlite3.Connection) -> None:
@@ -793,6 +760,49 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         conn,
         "bills",
         (("pay_advance_to", "TEXT NOT NULL DEFAULT ''"),),
+    )
+
+    # V12：不可变收款流水表（按实际收款日归集月度/年度统计，避免跨年分次收款回溯改写往年报表）。
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bill_payments (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            bill_id        INTEGER NOT NULL,
+            amount         REAL    NOT NULL DEFAULT 0,
+            paid_date      TEXT    NOT NULL DEFAULT '',
+            payment_method TEXT    NOT NULL DEFAULT '',
+            note           TEXT    NOT NULL DEFAULT '',
+            created_at     TEXT    NOT NULL DEFAULT '',
+            FOREIGN KEY (bill_id) REFERENCES bills (id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bill_payments_date "
+        "ON bill_payments (paid_date DESC, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bill_payments_bill "
+        "ON bill_payments (bill_id, id DESC)"
+    )
+    # 回填老库里已收款但尚未进入流水表的历史记录（幂等）。
+    conn.execute(
+        """
+        INSERT INTO bill_payments (bill_id, amount, paid_date, payment_method, note, created_at)
+        SELECT b.id,
+               b.paid_amount,
+               CASE WHEN TRIM(b.paid_date) <> '' THEN b.paid_date
+                    WHEN LENGTH(b.bill_month) = 7 THEN b.bill_month || '-01'
+                    ELSE '' END,
+               b.payment_method,
+               '历史收款迁移',
+               ''
+        FROM bills AS b
+        WHERE b.paid_amount > 0
+          AND NOT EXISTS (
+              SELECT 1 FROM bill_payments AS p WHERE p.bill_id = b.id
+          )
+        """
     )
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")

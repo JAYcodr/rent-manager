@@ -16,9 +16,43 @@
 - **导出**：日历 .ics、账单 CSV、可直接打印或存 PDF 的结算单 HTML
 - **安全**：有历史记录的房源只能停用不能删除；单实例锁；升级前自动备份，备份失败即中止
 
+## 界面
+
+新桌面端（pywebview + Vue 3，V4 精修青绿 · 长辈友好）。下面都是本机实际运行的截图。
+
+**今日待办** —— 一张屏看清今天该收谁的钱、该给谁出账、哪份合同快到期：
+
+![今日待办](docs/screenshots/01-todo.png)
+
+**全部房间** —— 门牌卡片式，直接标出尚欠金额与付款周期，点门牌号可收款、续签、退租：
+
+![全部房间](docs/screenshots/02-rooms.png)
+
+**抄表出账** —— 填完读数即时算账，右侧同步预览带电子签名与印章的纸质收款单：
+
+![抄表出账](docs/screenshots/03-billing.png)
+
+**收支账本** —— 年度已收 / 支出 / 净收与月度走势，支出可登记与删除：
+
+![收支账本](docs/screenshots/04-ledger.png)
+
+**登记收款** —— 支持分次收款与抹零，收齐后自动顺延下次交租日：
+
+![登记收款](docs/screenshots/05-payment-modal.png)
+
 ## 运行
 
-在仓库根目录执行：
+**新桌面端**（pywebview + Vue，即上面截图那套界面）：
+
+```bash
+python -m pip install -r requirements-desktop.txt
+cd frontend && npm ci && npm run build && cd ..
+python desktop_app.py
+```
+
+Windows 用户也可以直接装 Release 里的 `RentManager-Setup-<版本>_x64.exe`，不用装 Python。
+
+**原有 Tk 界面**（无第三方依赖，仍在维护）：
 
 ```bash
 python main.py
@@ -97,7 +131,47 @@ dist\租房管家_文件夹版\租房管家.exe
 
 发布时要带上整个文件夹，不能只复制 exe。
 
+新桌面端（pywebview + Vue）用 `build_desktop_exe.bat` 打包，产物在
+`dist\租房管家_桌面版\`。
+
+## Windows 安装包（Release）
+
+每次推送 `v*` 标签，GitHub Actions 会在 Windows runner 上构建并上传一个
+**可直接双击安装的 EXE**，放在 Release 页面：
+
+```text
+RentManager-Setup-<版本>_x64.exe
+```
+
+安装包由 PyInstaller + Inno Setup 生成，包含：
+
+- 选择安装目录、开始菜单、桌面快捷方式（默认勾选）、卸载程序；
+- Python 运行时、Vue 前端资源、pywebview 依赖全部内置；
+- WebView2 运行时使用**离线 standalone 安装器**一并打包，只有系统缺失时才静默安装，
+  安装和运行都不需要联网（QQ 邮箱通知是可选功能，开启时才需要网络）；
+- 数据保存在 `文档\租房管家数据`，卸载不会删除数据。
+
+安装包没有购买代码签名证书，SmartScreen 提示时选择「更多信息 → 仍要运行」。
+本地手动构建安装包需要 Windows + Inno Setup 6.5+，并把 WebView2 standalone
+放到 `installer\vendor\`，然后执行 `ISCC.exe installer\rentmgr.iss`；
+CI 的 `release.yml` 会自动完成这些步骤。
+
 ## 说明文档
 
 - 家人使用、数据位置、备份恢复、收款退租、手机通知：见 [docs/使用说明.txt](docs/使用说明.txt)
 - 金额规则、打印、发版验收清单等完整说明：见 [README.txt](README.txt)
+
+## 版本号规则
+
+语义化版本 `主版本.次版本.修订号`，发版只用打标签（`v` 前缀）：
+
+| 类型 | 怎么进位 | 例子 | 用于 |
+|---|---|---|---|
+| 修订版 | 第三位 +1 | `v1.1.1`、`v1.1.2` | 修 bug、改文案、调样式、补测试这类小修小补 |
+| 功能版 | 第二位 +1，第三位归零 | `v1.2.0` | 新增功能、一般功能 PR 合并 |
+| 大版本 | 第一位 +1，后两位归零 | `v2.0.0` | 架构重写、数据格式不兼容、需要用户迁移的改动 |
+
+- 预发布加后缀并按 Pre-release 发布，例如 `v1.2.0-rc.1`。
+- 发版动作只有一步：`git tag v1.1.1 && git push origin v1.1.1`，CI 会构建
+  文件夹版 / 桌面版 / 离线安装包并发布到 Release。
+- 当前版本：`v1.1.0`（首个桌面端正式版）。

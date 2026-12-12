@@ -308,6 +308,25 @@ class DataSafetyTests(unittest.TestCase):
         self.assertTrue(second.acquired)
         second.release()
 
+    def test_instance_lock_io_failure_raises_instance_lock_error(self) -> None:
+        """数据目录不可写时应抛 InstanceLockError，而不是裸 PermissionError。"""
+        lock_path = db._lock_path_for_db(db.DB_PATH)
+        # 用同名目录占位：open(path, "a+b") 在 Windows / POSIX 上都会抛 OSError
+        os.makedirs(lock_path)
+        try:
+            with self.assertRaises(db.InstanceLockError) as ctx:
+                db.acquire_instance_lock(db.DB_PATH)
+            message = str(ctx.exception)
+            self.assertIn("锁文件", message)
+            self.assertIn(lock_path, message)
+        finally:
+            os.rmdir(lock_path)
+
+        # 障碍清除后应恢复正常获取
+        lock = db.acquire_instance_lock(db.DB_PATH)
+        self.assertTrue(lock.acquired)
+        lock.release()
+
     def test_find_recent_backups_orders_newest_first(self) -> None:
         db.init_db()
         older = db.DB_PATH + ".pre-v4-from-v2-old.bak"

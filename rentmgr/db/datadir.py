@@ -188,7 +188,7 @@ def _content_fingerprint(conn: sqlite3.Connection, tables: set[str]) -> tuple[An
     """对照房源、账单、抄表、结算和支出的全部字段，避免只比合计。"""
     return tuple(
         _table_rows(conn, table, tables)
-        for table in ("rooms", "bills", "meter_readings", "settlements", "expenses", "charge_templates")
+        for table in ("rooms", "bills", "meter_readings", "settlements", "expenses", "charge_templates", "bill_payments")
     )
 
 

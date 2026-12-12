@@ -30,6 +30,36 @@ def align_pay_day_to_month(bill_month: str, pay_day: int) -> str:
     return dt.date(year, month, min(day, last_day)).isoformat()
 
 
+def next_rent_period_for_room(
+    bill_month: str,
+    pay_day: int,
+    months: int = 1,
+    prev_rent_end: str = "",
+) -> tuple[str, str]:
+    """计算房间在指定账单月份的下一期结算周期。
+
+    若提供了上一期账单的结束日 ``prev_rent_end``，则本期起点不早于
+    ``prev_rent_end + 1 天``，避免 29/30/31 号交租跨短月后闭区间重叠或漏收。
+    """
+    aligned = align_pay_day_to_month(bill_month, pay_day)
+    start_text = aligned
+    prev_end_clean = str(prev_rent_end or "").strip()
+    if prev_end_clean:
+        prev_end_date = dt.date.fromisoformat(_norm_date(prev_end_clean, "prev_rent_end", required=True))
+        next_after_prev = (prev_end_date + dt.timedelta(days=1)).isoformat()
+        if next_after_prev > start_text:
+            start_text = next_after_prev
+    start = dt.date.fromisoformat(start_text)
+    try:
+        span = int(months)
+    except (TypeError, ValueError):
+        span = 1
+    if span < 1:
+        span = 1
+    end = _period_full_month_end(start, span)
+    return start_text, end.isoformat()
+
+
 def default_rent_period_for_pay_day(
     bill_month: str, pay_day: int, months: int = 1
 ) -> tuple[str, str]:
@@ -156,4 +186,35 @@ def calculate_period_rent(
         "total_days": total_days,
         "calc_note": calc_note,
     }
+
+
+def add_months(
+    value: dt.date, months: int, *, anchor_day: int | None = None
+) -> dt.date:
+    """按原日期（或锚定日号）顺延 months 个月；目标月没有这一天就取月末。
+
+    传入 ``anchor_day`` 时始终以该日号对齐目标月，防止 31→28→28 永久漂移。
+    例如 2026-01-31 加 1 个月是 2026-02-28，再以 anchor_day=31 加 1 个月回到 2026-03-31。
+    """
+    if not isinstance(value, dt.date):
+        raise ValueError("日期无效，无法顺延。")
+    try:
+        steps = int(months)
+    except (TypeError, ValueError):
+        raise ValueError("顺延月数无效。") from None
+    if steps < 1:
+        raise ValueError("顺延月数必须大于 0。")
+    target_day = value.day
+    if anchor_day is not None:
+        if isinstance(anchor_day, bool) or not (1 <= int(anchor_day) <= 31):
+            raise ValueError("anchor_day 必须是 1-31 的整数。")
+        target_day = int(anchor_day)
+    try:
+        month_index = value.year * 12 + (value.month - 1) + steps
+        year, month_zero_based = divmod(month_index, 12)
+        month = month_zero_based + 1
+        day = min(target_day, calendar.monthrange(year, month)[1])
+        return dt.date(year, month, day)
+    except (ValueError, OverflowError):
+        raise ValueError("日期超出可处理范围，无法顺延。") from None
 

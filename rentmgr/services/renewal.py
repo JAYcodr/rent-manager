@@ -5,8 +5,8 @@ from __future__ import annotations
 import datetime as dt
 
 from rentmgr.domain.constants import ROOM_STATUS_RENTED
+from rentmgr.domain.rent import add_months
 from rentmgr.repos.rooms import get_room, update_room
-from rentmgr.ui.formatters import add_months
 
 
 def renew_room(room_id: int, months: int = 12) -> dict:

@@ -14,13 +14,40 @@ __pycache__/
 *.sqlite
 *.sqlite3
 exports/
+notify_config.json
 notify_state.json
 
 # 环境与敏感配置
 .env
 .env.*
 !.env.example
+.venv/
+node_modules/
+frontend/dist/
 
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 安装包构建时下载的离线 WebView2 运行时（约 300MB，不入库）
+installer/vendor/
+
+# 安装包的 PyInstaller 配置需要入库（*.spec 默认被忽略）
+!installer/desktop.spec
+
+# 本机验收 / 调试用的临时文件（不入库）
+/_ui_test/
+/wheelhouse/
+/_net_probe.py
+/fetch_wheels.py
+/probe_api.py
+/seed_ui.py
+/run_desktop_isolated.py
+/run_desktop.cmd
+/capture.ps1
+/sweep.ps1
+/rooms.ps1
+/desk*.ps1
+/pages*.ps1
+/*.png
+/release-notes-*.md

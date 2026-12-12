@@ -68,9 +68,17 @@ class CheckoutTests(unittest.TestCase):
             room_no="换-1",
             tenant_name="旧租客",
             monthly_rent=1800,
+            start_date="2026-11-05",
             status=db.ROOM_STATUS_RENTED,
         )
-        bill_id = db.add_bill(room_id, "2026-11", rent_amount=1800, due_date="2026-11-05")
+        bill_id = db.add_bill(
+            room_id,
+            "2026-11",
+            rent_amount=1800,
+            due_date="2026-11-05",
+            rent_start_date="2026-11-05",
+            rent_end_date="2026-12-04",
+        )
         db.checkout_room(room_id, self.today)
         db.move_in_tenant(
             room_id,

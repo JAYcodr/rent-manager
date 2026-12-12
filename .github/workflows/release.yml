@@ -84,7 +84,203 @@ jobs:
       - name: Upload Windows folder artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 租房管家_文件夹版-${{ github.ref_name }}
+          name: 租房管家_文件夹版_${{ github.run_number }}
           path: dist/租房管家_文件夹版
           if-no-files-found: error
           retention-days: 30
+
+  windows-desktop-v4-build:
+    name: PyInstaller 新桌面端 (pywebview + Vue)
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Vue frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Python desktop dependencies
+        run: python -m pip install --upgrade pip pyinstaller -r requirements-desktop.txt
+
+      - name: Build desktop_app distribution
+        run: >
+          python -m PyInstaller
+          --noconfirm --clean --onedir --windowed
+          --name "租房管家_桌面版"
+          --collect-submodules rentmgr
+          --add-data "frontend/dist;frontend/dist"
+          desktop_app.py
+
+      - name: Rename desktop exe and copy docs
+        shell: pwsh
+        run: |
+          $dir = "dist\租房管家_桌面版"
+          $src = Join-Path $dir "租房管家_桌面版.exe"
+          $dst = Join-Path $dir "租房管家.exe"
+          if (Test-Path $src) {
+            Rename-Item -Path $src -NewName "租房管家.exe"
+          }
+          if (Test-Path "README.txt") {
+            Copy-Item -Force "README.txt" (Join-Path $dir "README.txt")
+          }
+          if (Test-Path "notify_config.example.json") {
+            Copy-Item -Force "notify_config.example.json" (Join-Path $dir "notify_config.example.json")
+          }
+          if (-not (Test-Path $dst)) {
+            throw "缺少桌面端产物：$dst"
+          }
+          if (-not (Test-Path (Join-Path $dir "_internal\frontend\dist\index.html"))) {
+            throw "缺少打包后的前端产物 index.html"
+          }
+
+      - name: Upload Windows desktop v4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 租房管家_桌面版_${{ github.run_number }}
+          path: dist/租房管家_桌面版
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-installer:
+    name: Windows 安装包 (Inno Setup, 离线)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Vue frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Python desktop dependencies
+        run: python -m pip install --upgrade pip pyinstaller -r requirements-desktop.txt
+
+      - name: Build desktop distribution
+        run: python -m PyInstaller --noconfirm --clean "installer\desktop.spec"
+
+      - name: Smoke test packaged desktop exe
+        shell: pwsh
+        run: |
+          $exe = "dist\租房管家_桌面版\租房管家.exe"
+          if (-not (Test-Path $exe)) { throw "缺少桌面端产物：$exe" }
+          $log = Join-Path $env:TEMP "rentmgr_selftest.log"
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $p = Start-Process -FilePath $exe -ArgumentList "--selftest" -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log }
+          if ($p.ExitCode -ne 0) { throw "桌面端自检失败，exit=$($p.ExitCode)" }
+          if (-not (Test-Path $log)) { throw "桌面端自检没有写日志" }
+          $text = Get-Content $log -Raw
+          if ($text -notmatch "^OK") { throw "桌面端自检日志异常：$text" }
+
+      - name: Download offline WebView2 runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "installer\vendor" | Out-Null
+          $out = "installer\vendor\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+          $ProgressPreference = "SilentlyContinue"
+          curl.exe -L --fail --retry 3 --retry-delay 5 -o $out "https://go.microsoft.com/fwlink/?linkid=2124701"
+          if (-not (Test-Path $out)) { throw "WebView2 运行时下载失败" }
+          $size = (Get-Item $out).Length
+          Write-Host "WebView2 installer size=$size"
+          if ($size -lt 100MB) { throw "WebView2 运行时体积异常：$size" }
+
+      - name: Install Inno Setup 6.5.4
+        shell: pwsh
+        run: |
+          # 固定 6.5.4：与 installer/ChineseSimplified.isl（6.5.0+）配套，避免语言文件版本漂移
+          $setup = Join-Path $env:RUNNER_TEMP "innosetup-6.5.4.exe"
+          curl.exe -L --fail --retry 3 --retry-delay 5 -o $setup "https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe"
+          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-" -Wait
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "找不到 ISCC.exe" }
+          Write-Host "ISCC=$iscc"
+
+      - name: Resolve installer version
+        id: version
+        shell: pwsh
+        run: |
+          $ref = "${{ github.ref_name }}"
+          $ver = $ref -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+') { $ver = "1.1.0-dev" }
+          $numeric = ($ver -split '-')[0]
+          $parts = $numeric.Split('.')
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $v4 = ($parts[0..3] -join '.')
+          Write-Host "version=$ver version4=$v4"
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "version4=$v4" >> $env:GITHUB_OUTPUT
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DMyAppVersion4=${{ steps.version.outputs.version4 }}" "installer\rentmgr.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败，exit=$LASTEXITCODE" }
+          $installer = Get-ChildItem "dist\installer\*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "没有生成安装包" }
+          $mb = [math]::Round($installer.Length / 1MB, 1)
+          Write-Host "Installer=$($installer.FullName) size=${mb}MB"
+          if ($installer.Length -lt 80MB) { throw "安装包体积异常：${mb}MB" }
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 租房管家_安装包_${{ github.run_number }}
+          path: dist/installer/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 租房管家 ${{ github.ref_name }}
+          files: dist/installer/*.exe
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

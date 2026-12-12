@@ -3,7 +3,8 @@
 只使用 Python 3.10+ 标准库，不依赖第三方包，也不依赖 Windows 任务计划。
 
 配置文件 ``notify_config.json`` 与状态文件 ``notify_state.json`` 均放在
-程序目录（源码运行时是项目目录，PyInstaller 打包后是 exe 所在目录）。
+**数据目录**（与 rent.db 同目录），不要写程序目录：安装到 Program Files 后
+程序目录对普通用户不可写。旧版本写在程序目录的文件会在首次读取时自动迁移。
 配置和状态分开保存，方便把配置好的程序复制给家人，而不携带旧的发送状态。
 """
 
@@ -13,6 +14,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import smtplib
 import socket
 import ssl
@@ -24,6 +26,7 @@ from email.utils import formataddr, formatdate, make_msgid
 from typing import Any, Mapping
 
 import database as db
+from rentmgr.db.connection_paths import _resolve_db_path
 
 
 def _application_dir() -> str:
@@ -36,11 +39,45 @@ def _application_dir() -> str:
 
 
 APP_DIR = _application_dir()
-CONFIG_PATH = os.path.join(APP_DIR, "notify_config.json")
-STATE_PATH = os.path.join(APP_DIR, "notify_state.json")
 
 CONFIG_FILENAME = "notify_config.json"
 STATE_FILENAME = "notify_state.json"
+
+# 测试可原地赋值；生产默认写数据目录（见 _config_path/_state_path）。
+CONFIG_PATH: str | None = None
+STATE_PATH: str | None = None
+
+
+def _data_dir() -> str:
+    return os.path.dirname(os.path.abspath(_resolve_db_path()))
+
+
+def _migrate_legacy(target: str, filename: str) -> None:
+    """把旧版写在程序目录的配置/状态复制到数据目录（仅首次）。"""
+    if os.path.exists(target):
+        return
+    legacy = os.path.join(APP_DIR, filename)
+    if not os.path.isfile(legacy):
+        return
+    try:
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shutil.copyfile(legacy, target)
+    except OSError:
+        pass
+
+
+def _config_path() -> str:
+    target = CONFIG_PATH or os.path.join(_data_dir(), CONFIG_FILENAME)
+    _migrate_legacy(target, CONFIG_FILENAME)
+    return target
+
+
+def _state_path() -> str:
+    target = STATE_PATH or os.path.join(_data_dir(), STATE_FILENAME)
+    _migrate_legacy(target, STATE_FILENAME)
+    return target
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
@@ -155,14 +192,15 @@ def _atomic_write_json(path: str, payload: Mapping[str, Any]) -> None:
 
 def save_config(config: Mapping[str, Any]) -> str:
     """保存通知配置，返回配置文件路径。"""
-    _atomic_write_json(CONFIG_PATH, normalize_config(config))
-    return CONFIG_PATH
+    target = _config_path()
+    _atomic_write_json(target, normalize_config(config))
+    return target
 
 
 def load_config() -> dict[str, Any]:
     """读取配置；文件缺失或损坏时返回默认值，不覆盖原文件。"""
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
+        with open(_config_path(), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except FileNotFoundError:
         return dict(DEFAULT_CONFIG)
@@ -177,14 +215,15 @@ def save_state(state: Mapping[str, Any]) -> str:
     normalized = dict(DEFAULT_STATE)
     for key in DEFAULT_STATE:
         normalized[key] = str(state.get(key) or "")
-    _atomic_write_json(STATE_PATH, normalized)
-    return STATE_PATH
+    target = _state_path()
+    _atomic_write_json(target, normalized)
+    return target
 
 
 def load_state() -> dict[str, str]:
     """读取运行状态；文件缺失或损坏时返回空状态。"""
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+        with open(_state_path(), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except FileNotFoundError:
         return dict(DEFAULT_STATE)
@@ -200,9 +239,9 @@ def load_state() -> dict[str, str]:
 
 def ensure_files() -> None:
     """首次运行时创建默认配置文件与空状态文件。"""
-    if not os.path.exists(CONFIG_PATH):
+    if not os.path.exists(_config_path()):
         save_config(DEFAULT_CONFIG)
-    if not os.path.exists(STATE_PATH):
+    if not os.path.exists(_state_path()):
         save_state(DEFAULT_STATE)
 
 

@@ -205,7 +205,7 @@ def update_room(
 
 
 def room_history_counts(room_id: int) -> dict[str, int]:
-    """返回该房源的账单数与抄表数，供删除护栏使用。"""
+    """返回该房源的账单、抄表、结算单与支出数，供删除护栏使用。"""
     room_id = _norm_id(room_id, "room_id")
     with get_connection() as conn:
         bills = int(
@@ -219,7 +219,24 @@ def room_history_counts(room_id: int) -> dict[str, int]:
                 (room_id,),
             ).fetchone()[0]
         )
-    return {"bills": bills, "meters": meters}
+        settlements = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM settlements WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()[0]
+        )
+        expenses = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM expenses WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()[0]
+        )
+    return {
+        "bills": bills,
+        "meters": meters,
+        "settlements": settlements,
+        "expenses": expenses,
+    }
 
 
 def deactivate_room(room_id: int) -> bool:
@@ -250,9 +267,21 @@ def delete_room(room_id: int) -> bool:
                 (room_id,),
             ).fetchone()[0]
         )
-        if bills or meters:
+        settlements = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM settlements WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()[0]
+        )
+        expenses = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM expenses WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()[0]
+        )
+        if bills or meters or settlements or expenses:
             raise ValueError(
-                "这套房已有账单或抄表记录，不能直接删除，以免历史账被清空。"
+                "这套房已有账单、抄表、退租结算或支出记录，不能直接删除，以免历史账目被清空。"
                 "请改用「停用」，房间会变为空置，旧账仍保留。"
             )
         cursor = conn.execute("DELETE FROM rooms WHERE id = ?", (room_id,))

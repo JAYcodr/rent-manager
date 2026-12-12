@@ -28,9 +28,20 @@ class InstanceLock:
         if self._handle is not None:
             return
         parent = os.path.dirname(self.lock_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        handle = open(self.lock_path, "a+b")
+        try:
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            handle = open(self.lock_path, "a+b")
+        except OSError as exc:
+            # 目录不可写 / 路径被占用等 I/O 故障：与「已有实例在跑」是两回事，
+            # 必须给出可操作的提示，而不是把裸 PermissionError 抛给用户。
+            raise InstanceLockError(
+                "无法创建单实例锁文件，无法确认是否已有「租房管家」在运行。\n"
+                f"锁文件：{self.lock_path}\n"
+                f"原因：{exc}\n"
+                "请确认数据目录存在、且当前用户对它有写入权限"
+                "（不要放在只读目录或受保护的系统目录下），然后重新打开。"
+            ) from exc
         try:
             if os.name == "nt":
                 import msvcrt
@@ -94,11 +105,12 @@ class InstanceLock:
                 handle.close()
             except OSError:
                 pass
-            try:
-                os.remove(self.lock_path)
-            except OSError:
-                # Windows 上偶发占用或残留；不影响下次启动（靠 OS 锁判定）。
-                pass
+            if os.name == "nt":
+                try:
+                    os.remove(self.lock_path)
+                except OSError:
+                    # Windows 上偶发占用或残留；不影响下次启动（靠 OS 锁判定）。
+                    pass
 
     def __enter__(self) -> "InstanceLock":
         self.acquire()

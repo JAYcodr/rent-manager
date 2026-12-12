@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "smtp_host": "",
+  "smtp_port": 465,
+  "smtp_user": "",
+  "smtp_password": "",
+  "to_email": "",
+  "pay_days": 3,
+  "contract_days": 30
+}

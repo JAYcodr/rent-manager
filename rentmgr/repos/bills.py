@@ -186,6 +186,8 @@ def add_bill(
         )
 
     def _do_insert(active_conn: sqlite3.Connection) -> int:
+        if not active_conn.in_transaction:
+            active_conn.execute("BEGIN IMMEDIATE")
         _require_room(active_conn, room_id)
         if not values["tenant_name"]:
             room_row = active_conn.execute(
@@ -200,6 +202,8 @@ def add_bill(
             bill_month=bill_month,
             rent_start=values["rent_start_date"],
             rent_end=values["rent_end_date"],
+            rent_amount=float(values["rent_amount"] or 0),
+            rent_calc_note=str(values["rent_calc_note"] or ""),
         )
         if values["rent_start_date"] and values["rent_end_date"]:
             _raise_if_rent_overlap(
@@ -212,7 +216,22 @@ def add_bill(
             f"INSERT INTO bills ({columns}) VALUES ({placeholders})",
             _insert_params(),
         )
-        return int(cursor.lastrowid)
+        new_bill_id = int(cursor.lastrowid)
+        if values["status"] == BILL_STATUS_PAID and float(values["paid_amount"] or 0) > 0:
+            active_conn.execute(
+                """
+                INSERT INTO bill_payments (
+                    bill_id, amount, paid_date, payment_method, note, created_at
+                ) VALUES (?, ?, ?, ?, '', '')
+                """,
+                (
+                    new_bill_id,
+                    float(values["paid_amount"]),
+                    str(values["paid_date"] or ""),
+                    str(values["payment_method"] or ""),
+                ),
+            )
+        return new_bill_id
 
     if conn is not None:
         return _do_insert(conn)
@@ -227,15 +246,20 @@ def _raise_if_same_month_conflict(
     bill_month: str,
     rent_start: str,
     rent_end: str,
+    rent_amount: float = 0.0,
+    rent_calc_note: str = "",
     exclude_bill_id: int | None = None,
 ) -> None:
     """同月可以有第二张账单，但必须两张都有租金周期且周期不重叠。
 
+    退租纯水电结算单（rent_amount == 0 且标注「退租水电结算」）可与同月常规账单共存。
     没有周期的旧账单无法判断是否重复收费，同月再出账仍拒绝。
     """
+    if rent_amount == 0 and not rent_start and not rent_end and rent_calc_note == "退租水电结算":
+        return
     rows = conn.execute(
         """
-        SELECT id, rent_start_date, rent_end_date
+        SELECT id, rent_start_date, rent_end_date, rent_amount, rent_calc_note
         FROM bills
         WHERE room_id = ? AND bill_month = ?
         """,
@@ -246,6 +270,10 @@ def _raise_if_same_month_conflict(
             continue
         old_start = str(row["rent_start_date"] or "")
         old_end = str(row["rent_end_date"] or "")
+        old_rent = float(row["rent_amount"] or 0)
+        old_note = str(row["rent_calc_note"] or "")
+        if old_rent == 0 and not old_start and not old_end and old_note == "退租水电结算":
+            continue
         if not rent_start or not rent_end or not old_start or not old_end:
             raise ValueError(
                 f"房间已存在 {bill_month} 的账单，且无法确认租金周期不重叠"
@@ -326,7 +354,7 @@ def list_bills(
     sql = """
         SELECT b.*, r.room_no, r.tenant_name AS room_tenant_name
         FROM bills AS b
-        JOIN rooms AS r ON r.id = b.room_id
+        LEFT JOIN rooms AS r ON r.id = b.room_id
     """
     conditions: list[str] = []
     params: list[Any] = []
@@ -349,6 +377,8 @@ def list_bills(
     with get_connection() as conn:
         rows = _fetch_all(conn, sql, tuple(params))
     for row in rows:
+        if not str(row.get("room_no") or "").strip():
+            row["room_no"] = f"(已删房源#{row.get('room_id', '')})"
         if not str(row.get("tenant_name") or "").strip():
             row["tenant_name"] = row.get("room_tenant_name") or ""
     return rows

@@ -1,0 +1,105 @@
+/* ============================================================
+   租房管家 · 方案四（V4）精修青绿 · 设计令牌
+   ============================================================ */
+:root {
+  /* 品牌青绿色阶：主色 = --teal-600 (#0F766E) */
+  --teal-50: #F0FAF7;
+  --teal-100: #D9F2EB;
+  --teal-200: #B3E6D8;
+  --teal-300: #7FD3BE;
+  --teal-400: #49BBA1;
+  --teal-500: #1E9D82;
+  --teal-600: #0F766E;
+  --teal-700: #0C5F58;
+  --teal-800: #094A45;
+  --teal-900: #073634;
+
+  /* 中性色：带一点青调的冷灰，避免纯灰的脏感 */
+  --ink-900: #0A1A1C;
+  --ink-800: #1B2E31;
+  --ink-700: #2E4246;
+  --ink-600: #465B5F;
+  --ink-500: #5F7579;
+  --ink-400: #82959A;
+  --ink-300: #B3C2C5;
+  --ink-200: #D4DFE0;
+  --ink-100: #E5EDED;
+  --ink-50: #EFF4F4;
+  --ink-25: #F7FAFA;
+
+  /* 语义色：红=欠款/逾期 · 琥珀=待办/即将到期 · 绿=已收齐 */
+  --red-700: #9E2F21;
+  --red-600: #BF3A2B;
+  --red-200: #F3C5BD;
+  --red-50: #FDF2F0;
+  --amber-700: #855000;
+  --amber-600: #AF6A00;
+  --amber-200: #F6DDA9;
+  --amber-50: #FFF8EB;
+  --green-700: #136A3E;
+  --green-600: #1A7E4A;
+  --green-200: #B9E4CB;
+  --green-50: #EEFAF3;
+
+  /* 页面层 */
+  --bg: #F1F5F5;
+  --surface: #FFFFFF;
+  --surface-2: #F7FAFA;
+  --border: #E1E9E9;
+  --border-strong: #C9D6D7;
+
+  /* 圆角 */
+  --r-xs: 8px;
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 18px;
+  --r-xl: 24px;
+  --r-full: 999px;
+
+  /* 阴影 */
+  --sh-1: 0 1px 2px rgba(10, 26, 28, .04), 0 1px 1px rgba(10, 26, 28, .03);
+  --sh-2: 0 2px 8px rgba(10, 26, 28, .06), 0 1px 2px rgba(10, 26, 28, .04);
+  --sh-3: 0 10px 28px rgba(10, 26, 28, .10), 0 2px 6px rgba(10, 26, 28, .05);
+  --sh-4: 0 28px 64px rgba(10, 26, 28, .20), 0 6px 16px rgba(10, 26, 28, .08);
+
+  /* 字阶 */
+  --t-2xs: .75rem;
+  --t-xs: .8125rem;
+  --t-sm: .875rem;
+  --t-base: 1rem;
+  --t-md: 1.0625rem;
+  --t-lg: 1.25rem;
+  --t-xl: 1.5rem;
+  --t-2xl: 1.875rem;
+  --t-3xl: 2.375rem;
+
+  /* 间距 */
+  --s-1: .25rem;
+  --s-2: .5rem;
+  --s-3: .75rem;
+  --s-4: 1rem;
+  --s-5: 1.25rem;
+  --s-6: 1.5rem;
+  --s-8: 2rem;
+  --s-10: 2.5rem;
+  --s-12: 3rem;
+
+  /* 控件高度：点击区恒 ≥44px */
+  --ctl-h: max(44px, 2.75rem);
+  --ctl-h-lg: max(52px, 3.25rem);
+  --ctl-h-sm: max(36px, 2.25rem);
+
+  --focus: 0 0 0 3px rgba(15, 118, 110, .24);
+  --ease: cubic-bezier(.2, .7, .3, 1);
+}
+
+/* 三档字号：改根字号即可整体缩放（默认大字） */
+html {
+  font-size: 17px;
+}
+html.font-std {
+  font-size: 15.5px;
+}
+html.font-xl {
+  font-size: 19.5px;
+}

@@ -51,8 +51,13 @@ YELLOW = "#9A6B11"         # 雅致暖金
 YELLOW_BG = "#FDF9E7"
 YELLOW_TEXT = "#734F0A"
 
+from rentmgr.services.ui_prefs import (
+    UI_PREFS_PATH,
+    load_ui_prefs as _load_ui_prefs,
+    save_ui_prefs as _save_ui_prefs,
+)
+
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-UI_PREFS_PATH = os.path.join(db.APP_DIR, "ui_prefs.json")
 
 
 def _enable_windows_dpi_awareness() -> None:
@@ -84,23 +89,4 @@ def _normalize_mousewheel_delta(event: tk.Event) -> int:
     if steps == 0:
         steps = -1 if raw > 0 else 1
     return steps * 2
-
-
-def _load_ui_prefs() -> dict[str, Any]:
-    try:
-        with open(UI_PREFS_PATH, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
-    return {"large_font": False}
-
-
-def _save_ui_prefs(prefs: dict[str, Any]) -> None:
-    try:
-        with open(UI_PREFS_PATH, "w", encoding="utf-8") as handle:
-            json.dump(prefs, handle, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
 
