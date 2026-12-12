@@ -106,7 +106,7 @@ dist\租房管家_文件夹版\租房管家.exe
 **可直接双击安装的 EXE**，放在 Release 页面：
 
 ```text
-租房管家_安装包_<版本>_x64.exe
+RentManager-Setup-<版本>_x64.exe
 ```
 
 安装包由 PyInstaller + Inno Setup 生成，包含：
