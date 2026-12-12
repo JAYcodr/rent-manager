@@ -16,6 +16,9 @@ import datetime as dt
 import functools
 import os
 import platform
+import secrets
+from rentmgr.db.connection import get_connection
+from rentmgr.repos.common import _fetch_one
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
@@ -29,7 +32,7 @@ from rentmgr.domain.constants import (
     ROOM_STATUS_VACANT,
 )
 from rentmgr.domain.money import money_float, quantize_money, sum_money
-from rentmgr.domain.rent import add_months, default_rent_period_for_pay_day
+from rentmgr.domain.rent import add_months, calculate_period_rent, default_rent_period_for_pay_day
 from rentmgr.repos.bills import delete_bill, get_bill, get_bill_by_month, list_bills
 from rentmgr.repos.ledger import add_expense, delete_expense, list_expenses
 from rentmgr.repos.meters import get_latest_utility_readings, list_meter_readings
@@ -55,7 +58,6 @@ from rentmgr.services.payments import (
     clear_pay_advance,
     mark_bill_unpaid,
     record_bill_payment,
-    remember_pay_advance,
     waive_bill_amount,
 )
 from rentmgr.services.receipts import (
@@ -177,6 +179,36 @@ def _enrich_room(
     }
 
 
+def _default_period(room, bill_month):
+    room_id = int(room["id"])
+    from rentmgr.domain.rent import next_rent_period_for_room
+    from rentmgr.services.checkout import _latest_rent_end
+
+    next_pay = str(room.get("next_pay_date") or room.get("start_date") or "").strip()
+    pay_day = int(next_pay[8:10]) if len(next_pay) >= 10 and next_pay[8:10].isdigit() else 1
+    start_str = str(room.get("start_date") or "").strip()
+    if len(start_str) >= 10 and start_str[8:10].isdigit():
+        start_day = int(start_str[8:10])
+        if start_day > pay_day and pay_day in (28, 29, 30):
+            pay_day = start_day
+    prev_end = _latest_rent_end(room_id, room, before_month=bill_month)
+    rent_start, rent_end = next_rent_period_for_room(
+        bill_month, pay_day, pay_cycle_months(room), prev_rent_end=prev_end
+    )
+    return rent_start, rent_end
+
+
+def _quote_period(room, start, end, submitted=None):
+    if not room or not start or not end:
+        raise ValueError("请填写完整租期")
+    if dt.date.fromisoformat(end) == dt.date.max:
+        raise ValueError("截止日超出可顺延范围")
+    quote = calculate_period_rent(room["monthly_rent"], start, end)
+    if submitted is not None and quote["rent_amount"] != submitted.get("rent_amount"):
+        raise ValueError("租金已变化，请刷新后重新确认")
+    return quote
+
+
 def _enrich_bill(
     bill: dict[str, Any],
     rooms_by_id: dict[int, dict[str, Any]],
@@ -226,6 +258,7 @@ class RentManagerApi:
 
     def __init__(self) -> None:
         self._window: Any = None
+        self._last_collection = None
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -548,6 +581,15 @@ class RentManagerApi:
         }
 
     @_api_action
+    def preview_rent_period(self, room_id, bill_month, start="", end=""):
+        room = get_room(int(room_id))
+        if not room:
+            raise ValueError("房间不存在")
+        if not start and not end:
+            start, end = _default_period(room, bill_month)
+        return dict(start=start, end=end, **_quote_period(room, start, end))
+
+    @_api_action
     def create_bill(self, payload: dict[str, Any]) -> dict[str, Any]:
         room_id = int(payload["room_id"])
         room = get_room(room_id)
@@ -560,23 +602,13 @@ class RentManagerApi:
         rent_start = str(payload.get("rent_start_date") or "").strip()
         rent_end = str(payload.get("rent_end_date") or "").strip()
         rent_note = str(payload.get("rent_calc_note") or "").strip()
-        if not rent_start or not rent_end:
-            from rentmgr.domain.rent import next_rent_period_for_room
-            from rentmgr.services.checkout import _latest_rent_end
-
-            next_pay = str(room.get("next_pay_date") or room.get("start_date") or "").strip()
-            pay_day = int(next_pay[8:10]) if len(next_pay) >= 10 and next_pay[8:10].isdigit() else 1
-            start_str = str(room.get("start_date") or "").strip()
-            if len(start_str) >= 10 and start_str[8:10].isdigit():
-                start_day = int(start_str[8:10])
-                if start_day > pay_day and pay_day in (28, 29, 30):
-                    pay_day = start_day
-            prev_end = _latest_rent_end(room_id, room, before_month=bill_month)
-            rent_start, rent_end = next_rent_period_for_room(
-                bill_month, pay_day, pay_cycle_months(room), prev_rent_end=prev_end
-            )
-            if not rent_note:
-                rent_note = f"{rent_start} 至 {rent_end}"
+        if bool(rent_start) != bool(rent_end):
+            raise ValueError("请同时填写房租起止日")
+        if payload.get("custom_period"):
+            rent_note = _quote_period(room, rent_start, rent_end, payload)["calc_note"]
+        elif not rent_start:
+            rent_start, rent_end = _default_period(room, bill_month)
+            rent_note = rent_note or f"{rent_start} 至 {rent_end}"
 
         def _opt_float(key: str) -> float | None:
             val = payload.get(key)
@@ -596,7 +628,7 @@ class RentManagerApi:
             hot_water_usage=float(payload.get("hot_water_usage") or 0),
             hot_water_fee=float(payload.get("hot_water_fee") or 0),
             other_fee=float(payload.get("other_fee") or 0),
-            total_amount=_opt_float("total_amount"),
+            total_amount=None if payload.get("custom_period") else _opt_float("total_amount"),
             due_date=due_date,
             reading_date=reading_date,
             prev_water_reading=_opt_float("prev_water_reading"),
@@ -668,6 +700,8 @@ class RentManagerApi:
             f"{tenant}您好，{room_no}室 {bill.get('bill_month', '')} 房租水电账单已生成：",
             f"• 房租：¥{float(bill.get('rent_amount') or 0):.2f}",
         ]
+        if bill.get("rent_start_date") and bill.get("rent_end_date"):
+            parts.append(f"• 租期：{bill['rent_start_date']} 至 {bill['rent_end_date']}")
         if float(bill.get("water_fee") or 0) > 0:
             parts.append(
                 f"• 冷水费（{bill.get('water_usage', 0)}吨）：¥{float(bill['water_fee']):.2f}"
@@ -727,6 +761,22 @@ class RentManagerApi:
             "extra_fee_note",
         )
         fields = {k: payload[k] for k in allowed if k in payload}
+        bill = get_bill(bid)
+        if not bill:
+            raise ValueError("账单不存在")
+        if "due_date" in fields:
+            if bill_outstanding(bill) <= 0:
+                raise ValueError("已结清的账单不能延期")
+            fields["due_date"] = dt.date.fromisoformat(fields["due_date"]).isoformat()
+        if "rent_start_date" in payload or "rent_end_date" in payload:
+            if bill.get("paid_amount") or bill.get("waive_amount") or bill_outstanding(bill) <= 0:
+                raise ValueError("有收款或抹零记录，不能修改租期")
+            if bill.get("rent_calc_note") == "退租水电结算":
+                raise ValueError("退租水电单不能修改租期")
+            start, end = payload.get("rent_start_date"), payload.get("rent_end_date")
+            quote = _quote_period(get_room(bill["room_id"]), start, end, payload)
+            fields.update(rent_start_date=start, rent_end_date=end,
+                          rent_calc_note=quote["calc_note"], rent_amount=quote["rent_amount"])
         update_bill(bid, **fields)
         return get_bill(bid) or {"id": bid}
 
@@ -777,57 +827,103 @@ class RentManagerApi:
         payment_method: str = "微信",
     ) -> dict[str, Any]:
         bid = int(bill_id)
-        bill = get_bill(bid)
-        if bill is None:
-            raise ValueError("账单不存在")
-        room = get_room(int(bill["room_id"]))
-        amt = round(float(amount or 0), 2)
-        waive = round(float(waive_amount or 0), 2)
-        if amt < 0 or waive < 0:
-            raise ValueError("实收金额和抹零金额不能为负数")
-        if amt <= 0 and waive <= 0:
-            raise ValueError("实收金额和抹零金额不能同时为 0")
+        # 实收、抹零和顺延同一事务提交，撤回只恢复本次操作前的状态。
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            bill = _fetch_one(conn, "SELECT * FROM bills WHERE id=?", (bid,))
+            if bill is None:
+                raise ValueError("账单不存在")
+            room = _fetch_one(conn, "SELECT * FROM rooms WHERE id=?", (bill["room_id"],))
+            amt = round(float(amount or 0), 2)
+            waive = round(float(waive_amount or 0), 2)
+            if amt < 0 or waive < 0:
+                raise ValueError("实收金额和抹零金额不能为负数")
+            if amt <= 0 and waive <= 0:
+                raise ValueError("实收金额和抹零金额不能同时为 0")
 
-        left = quantize_money(bill_outstanding(bill), "尚欠")
-        if quantize_money(amt, "收款金额") + quantize_money(waive, "抹零金额") > left:
-            raise ValueError(f"实收与抹零合计不能超过当前尚欠 {left}")
+            left = quantize_money(bill_outstanding(bill), "尚欠")
+            if quantize_money(amt, "收款金额") + quantize_money(waive, "抹零金额") > left:
+                raise ValueError(f"实收与抹零合计不能超过当前尚欠 {left}")
 
-        updated = bill
-        if amt > 0:
-            updated = record_bill_payment(bid, amt, payment_method=payment_method)
-        if waive > 0:
-            updated = waive_bill_amount(bid, waive)
+            updated = bill
+            if amt > 0:
+                updated = record_bill_payment(bid, amt, payment_method=payment_method, conn=conn)
+            if waive > 0:
+                updated = waive_bill_amount(bid, waive, conn=conn)
 
-        settled = str(updated.get("status") or "") == BILL_STATUS_PAID
-        advanced_to = ""
-        if settled and advance_next_pay and room is not None:
-            old_next = str(room.get("next_pay_date") or "").strip()
-            bill_due = str(bill.get("due_date") or "").strip()
-            # P1-6：只有当前这一期（或更晚）的账单收齐时才顺延下次交租日，补收旧账绝不顺延。
-            should_advance = (not old_next) or (not bill_due) or (bill_due >= old_next)
-            if should_advance:
-                try:
-                    base_date = dt.date.fromisoformat(old_next) if old_next else dt.date.today()
-                except ValueError:
-                    base_date = dt.date.today()
-                    old_next = ""
-                anchor_day: int | None = None
-                start_str = str(room.get("start_date") or "").strip()
-                if len(start_str) >= 10 and start_str[8:10].isdigit():
-                    s_day = int(start_str[8:10])
-                    if s_day > base_date.day and base_date.day in (28, 29, 30):
-                        anchor_day = s_day
-                span = pay_cycle_months(room)
-                new_next = add_months(base_date, span, anchor_day=anchor_day).isoformat()
-                update_room(int(room["id"]), next_pay_date=new_next)
-                remember_pay_advance(bid, old_next, new_next)
-                advanced_to = new_next
+            settled = str(updated.get("status") or "") == BILL_STATUS_PAID
+            advanced_to = ""
+            if settled and advance_next_pay and room is not None:
+                old_next = str(room.get("next_pay_date") or "").strip()
+                bill_due = str(bill.get("due_date") or "").strip()
+                # P1-6：只有当前这一期（或更晚）的账单收齐时才顺延下次交租日，补收旧账绝不顺延。
+                should_advance = (not old_next) or (not bill_due) or (bill_due >= old_next)
+                # 延期只改变催款日。已有租期时按实际覆盖区间推进，补旧账不得跳期。
+                end = bill.get("rent_end_date")
+                if not end and old_next and str(bill.get("bill_month") or "") < old_next[:7]:
+                    should_advance = False
+                if end:
+                    new_next = (dt.date.fromisoformat(end) + dt.timedelta(days=1)).isoformat()
+                    should_advance = not old_next or new_next > old_next
+                if should_advance and not end:
+                    try:
+                        base_date = dt.date.fromisoformat(old_next) if old_next else dt.date.today()
+                    except ValueError:
+                        base_date = dt.date.today()
+                        old_next = ""
+                    anchor_day: int | None = None
+                    start_str = str(room.get("start_date") or "").strip()
+                    if len(start_str) >= 10 and start_str[8:10].isdigit():
+                        s_day = int(start_str[8:10])
+                        if s_day > base_date.day and base_date.day in (28, 29, 30):
+                            anchor_day = s_day
+                    span = pay_cycle_months(room)
+                    new_next = add_months(base_date, span, anchor_day=anchor_day).isoformat()
+                if should_advance:
+                    conn.execute("UPDATE rooms SET next_pay_date=? WHERE id=?", (new_next, room["id"]))
+                    conn.execute("UPDATE bills SET pay_advanced=1, pay_advance_from=?, pay_advance_to=? WHERE id=?",
+                                 (old_next, new_next, bid))
+                    advanced_to = new_next
 
+            after = _fetch_one(conn, "SELECT * FROM bills WHERE id=?", (bid,))
+            payment_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0] if amt else None
+            token = secrets.token_hex(16)
+        self._last_collection = (token, bill, after, payment_id, advanced_to)
         return {
-            "bill": get_bill(bid),
+            "bill": after,
+            "undo_token": token,
             "settled": settled,
             "advanced_next_pay_date": advanced_to,
         }
+
+    @_api_action
+    def undo_last_collection(self, token: str) -> bool:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            snapshot = self._last_collection
+            if not snapshot or snapshot[0] != token:
+                raise ValueError("只能撤回最近一次收款")
+            _, before, after, payment_id, advanced_to = snapshot
+            bid = before["id"]
+            current = _fetch_one(conn, "SELECT * FROM bills WHERE id=?", (bid,))
+            if current != after:
+                raise ValueError("账单已经变动，请重新核对")
+            if advanced_to:
+                changed = conn.execute(
+                    "UPDATE rooms SET next_pay_date=? WHERE id=? AND next_pay_date=?",
+                    (after["pay_advance_from"], before["room_id"], advanced_to))
+                if not changed.rowcount:
+                    raise ValueError("交租日已变动，请重新核对")
+            if payment_id:
+                removed = conn.execute("DELETE FROM bill_payments WHERE id=? AND bill_id=?", (payment_id, bid))
+                if not removed.rowcount:
+                    raise ValueError("收款记录已变动，请重新核对")
+            conn.execute("""UPDATE bills SET status=:status, paid_date=:paid_date,
+                paid_amount=:paid_amount, waive_amount=:waive_amount, payment_method=:payment_method,
+                pay_advanced=:pay_advanced, pay_advance_from=:pay_advance_from,
+                pay_advance_to=:pay_advance_to WHERE id=:id""", before)
+        self._last_collection = None
+        return True
 
     @_api_action
     def undo_bill_payment(self, bill_id: int) -> dict[str, Any]:

@@ -6,6 +6,7 @@ import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
 const props = defineProps<{
+  simple?: boolean
   open: boolean
   bill: BillItem | null
   busy?: boolean
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   ]
 }>()
 
+const more = ref(false)
 const amount = ref(0)
 const waive = ref(0)
 const advance = ref(true)
@@ -33,6 +35,7 @@ watch(
   () => props.bill,
   (b) => {
     if (!b) return
+    more.value = false
     amount.value = +b.outstanding.toFixed(2)
     waive.value = 0
     advance.value = true
@@ -93,7 +96,8 @@ function onConfirm() {
     @close="emit('close')"
   >
     <template v-if="bill">
-      <dl class="facts">
+      <p v-if="simple">{{ bill.bill_month }} 账单 · 还差 <strong>{{ formatMoney(bill.outstanding) }}</strong></p>
+      <dl v-else class="facts">
         <div class="fact">
           <dt>账单应收总额</dt>
           <dd>{{ formatMoney(bill.total_amount) }}</dd>
@@ -105,17 +109,18 @@ function onConfirm() {
       </dl>
 
       <div class="field">
-        <label for="colAmount">本次实际收到多少钱？（元）</label>
+        <label for="colAmount">实际收到（元）</label>
         <input id="colAmount" v-model.number="amount" type="number" step="0.01" autofocus />
-        <div class="quick-fills">
+        <div v-if="!simple || more" class="quick-fills">
           <button type="button" class="btn" @click="fillFull">全额收齐</button>
           <button type="button" class="btn" @click="fillRound">抹掉零头</button>
           <button type="button" class="btn" @click="fillHalf">先收一半</button>
         </div>
       </div>
 
+      <button v-if="simple && !more" class="btn btn-soft" @click="more = true">其他情况（抹零、交租日）</button>
       <div class="form-grid">
-        <div class="field">
+        <div v-if="!simple || more" class="field">
           <label for="colWaive">抹零优惠（元，不改房租水电明细）</label>
           <input id="colWaive" v-model.number="waive" type="number" step="0.01" min="0" />
         </div>
@@ -141,17 +146,17 @@ function onConfirm() {
           {{
             waive > 0
               ? `实收 ${formatMoney(amount)} + 抹零 ${formatMoney(waive)}，本次将全部结清！`
-              : '本次收完即全部结清，将自动顺延下次交租日。'
+              : '本次收完，这张账单就结清了。'
           }}
         </span>
         <span v-else>
-          属于分次 / 部分收款：本次记实收 {{ formatMoney(amount) }}，还欠 {{ formatMoney(remainAfter) }} 下次再补。
+          这次收到 {{ formatMoney(amount) }}，还欠 {{ formatMoney(remainAfter) }} 下次再补。
         </span>
       </div>
 
-      <label class="check">
+      <label v-if="!simple || more" class="check">
         <input v-model="advance" type="checkbox" />
-        <span>收齐后，自动把下次交租日往后顺延一期</span>
+        <span>收齐后，按租期更新下次交租日（补收旧账不重复顺延）</span>
       </label>
     </template>
 

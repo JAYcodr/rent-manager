@@ -8,6 +8,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import ReceiptStamp from '../components/ReceiptStamp.vue'
 
 const props = defineProps<{
+  simple?: boolean
   occupiedRooms: RoomItem[]
   recentBills: BillItem[]
   receiptPrefs: ReceiptPrefs
@@ -31,6 +32,11 @@ const emit = defineEmits<{
   exportExcel: [month: string]
 }>()
 
+import RentPeriod from '../components/RentPeriod.vue'
+import type { RentQuote } from '../api/bridge'
+
+const custom = ref(false)
+const quote = ref<RentQuote | null>(null)
 const selectedRoomNo = ref('')
 const billMonth = ref(props.currentMonth || localCurrentMonth())
 const dueDate = ref('')
@@ -98,6 +104,7 @@ const needBatchCount = computed(
 
 function syncRoomDefaults(r: RoomItem | null) {
   if (!r) return
+  custom.value = false
   selectedRoomNo.value = r.room_no
   coldReading.value = r.cold_reading ?? 0
   hotReading.value = r.hot_reading ?? 0
@@ -151,6 +158,7 @@ watch(
 )
 
 watch(billMonth, (m) => {
+  custom.value = false
   if (m && /^\d{4}-\d{2}$/.test(m) && m !== props.currentMonth) {
     emit('monthChange', m)
   }
@@ -181,8 +189,7 @@ const preview = computed(() => {
   if (!r) {
     return { coldUse: 0, hotUse: 0, elecUse: 0, coldFee: 0, hotFee: 0, elecFee: 0, total: 0 }
   }
-  const cycleM = r.pay_cycle_months || 1
-  const rent = +(r.monthly_rent * cycleM).toFixed(2)
+  const rent = rentTotal.value
   // 固定杂费按「每张账单收一次」，与批量出账、退租结算、旧 Tk 端保持一致，不乘付款周期。
   const fixed = +Number(r.fixed_fee || 0).toFixed(2)
   return computeBillPreview({
@@ -213,6 +220,7 @@ const preview = computed(() => {
 const rentTotal = computed(() => {
   const r = currentRoom.value
   if (!r) return 0
+  if (custom.value) return quote.value?.rent_amount ?? 0
   return +(r.monthly_rent * (r.pay_cycle_months || 1)).toFixed(2)
 })
 
@@ -225,6 +233,7 @@ const fixedTotal = computed(() => {
 function submitBill(copyWechat: boolean) {
   const r = currentRoom.value
   if (!r) return
+  if (custom.value && !quote.value) return
   const p = preview.value
   const meterReplacement: Record<string, unknown> = {}
   if (coldSwapped.value) {
@@ -249,6 +258,9 @@ function submitBill(copyWechat: boolean) {
       room_id: r.id,
       bill_month: billMonth.value,
       rent_amount: rentTotal.value,
+      ...(custom.value && quote.value ? {
+        custom_period: true, rent_start_date: quote.value.start, rent_end_date: quote.value.end,
+      } : {}),
       water_usage: p.coldUse,
       water_fee: p.coldFee,
       hot_water_usage: p.hotUse,
@@ -274,7 +286,7 @@ function submitBill(copyWechat: boolean) {
 
 <template>
   <div>
-    <div class="banner">
+    <div v-if="!simple" class="banner">
       <div>
         <div class="banner-title"><AppIcon name="zap" />懒人快捷：本月一键批量出账</div>
         <div class="banner-sub">
@@ -300,7 +312,7 @@ function submitBill(copyWechat: boolean) {
     <div v-else class="grid-2">
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title"><AppIcon name="pen" />第一步：选房间、填读数</div>
+          <div class="panel-title"><AppIcon name="pen" />{{ simple ? '选房间' : '第一步：选房间、填读数' }}</div>
           <select v-model="selectedRoomNo" class="select-inline" @change="onRoomSelectChange">
             <option v-for="r in occupiedRooms" :key="r.id" :value="r.room_no">
               {{ r.room_no }} 室 · {{ r.tenant_name }}（{{ r.pay_cycle_label }}）{{ r.billed_this_month ? ' · 已出账' : '' }}
@@ -309,7 +321,7 @@ function submitBill(copyWechat: boolean) {
         </div>
         <div v-if="currentRoom" class="panel-body">
           <div class="form-grid">
-            <div class="field">
+            <div v-if="!simple || currentRoom.water_price > 0" class="field">
               <label for="inCold">本次冷水表读数（吨）</label>
               <input id="inCold" v-model.number="coldReading" type="number" step="0.1" />
               <div class="field-hint">
@@ -318,7 +330,7 @@ function submitBill(copyWechat: boolean) {
               </div>
             </div>
 
-            <div class="field">
+            <div v-if="!simple || currentRoom.hot_water_price > 0" class="field">
               <label for="inHot">本次热水表读数（吨）</label>
               <input id="inHot" v-model.number="hotReading" type="number" step="0.1" />
               <div class="field-hint">
@@ -327,7 +339,7 @@ function submitBill(copyWechat: boolean) {
               </div>
             </div>
 
-            <div class="field">
+            <div v-if="!simple || currentRoom.electric_price > 0" class="field">
               <label for="inElec">本次电表读数（度）</label>
               <input id="inElec" v-model.number="elecReading" type="number" step="0.1" />
               <div class="field-hint">
@@ -349,10 +361,16 @@ function submitBill(copyWechat: boolean) {
             </div>
 
             <div class="field">
-              <label for="inDue">应交日期（支持写 2026/12/8）</label>
-              <input id="inDue" v-model="dueDate" type="text" placeholder="YYYY-MM-DD" />
+              <label for="inDue">哪天收钱</label>
+              <input id="inDue" v-model="dueDate" :type="simple ? 'date' : 'text'" placeholder="YYYY-MM-DD" />
             </div>
 
+            <div class="field field--full sub-box">
+              <label class="check"><input v-model="custom" type="checkbox" />自定义本单租期</label>
+              <RentPeriod v-if="custom" v-model="quote" :room-id="currentRoom.id" :month="billMonth" />
+            </div>
+            <details v-if="!simple || currentRoom.water_price || currentRoom.hot_water_price || currentRoom.electric_price" class="field field--full" :open="!simple">
+              <summary style="cursor:pointer">换过水表或电表？</summary>
             <div class="field field--full sub-box">
               <label class="check">
                 <input v-model="coldSwapped" type="checkbox" />
@@ -399,6 +417,7 @@ function submitBill(copyWechat: boolean) {
                 </div>
               </div>
             </div>
+            </details>
           </div>
         </div>
       </div>
@@ -411,17 +430,18 @@ function submitBill(copyWechat: boolean) {
           </div>
 
           <div class="receipt-row">
-            <span>本月房租（{{ currentRoom.pay_cycle_label }}）</span>
+            <span>房租（{{ custom ? '自定义' : currentRoom.pay_cycle_label }}）
+              <small v-if="custom && quote" class="receipt-detail">{{ quote.start }} 至 {{ quote.end }}</small></span>
             <span class="val">{{ formatMoney(rentTotal) }}</span>
           </div>
-          <div class="receipt-row">
+          <div v-if="!simple || fixedTotal" class="receipt-row">
             <span>
               固定杂费
               <small class="receipt-detail">（{{ currentRoom.fixed_fee_note || '物业 / 网络等' }}）</small>
             </span>
             <span class="val">{{ formatMoney(fixedTotal) }}</span>
           </div>
-          <div class="receipt-row">
+          <div v-if="!simple || currentRoom.water_price" class="receipt-row">
             <span>
               冷水费
               <small class="receipt-detail">
@@ -430,7 +450,7 @@ function submitBill(copyWechat: boolean) {
             </span>
             <span class="val">{{ formatMoney(preview.coldFee) }}</span>
           </div>
-          <div class="receipt-row">
+          <div v-if="!simple || currentRoom.hot_water_price" class="receipt-row">
             <span>
               热水费
               <small class="receipt-detail">
@@ -439,7 +459,7 @@ function submitBill(copyWechat: boolean) {
             </span>
             <span class="val">{{ formatMoney(preview.hotFee) }}</span>
           </div>
-          <div class="receipt-row">
+          <div v-if="!simple || currentRoom.electric_price" class="receipt-row">
             <span>
               电费
               <small class="receipt-detail">
@@ -462,7 +482,7 @@ function submitBill(copyWechat: boolean) {
             <span class="val">{{ formatMoney(preview.total) }}</span>
           </div>
 
-          <div class="receipt-foot">
+          <div v-if="!simple" class="receipt-foot">
             <button
               type="button"
               class="sig-block sig-block--btn"
@@ -491,25 +511,25 @@ function submitBill(copyWechat: boolean) {
           <span>{{ meterRegressionMsg }}</span>
         </div>
 
-        <div class="receipt-actions">
+        <div class="receipt-actions" :style="simple ? { flexDirection: 'column-reverse', display: 'flex' } : {}">
           <button
             type="button"
-            class="btn btn-primary btn-lg btn-block"
-            :disabled="Boolean(meterRegressionMsg)"
+            class="btn btn-block" :class="{ 'btn-primary btn-lg': !simple }"
+            :disabled="Boolean(meterRegressionMsg) || (custom && !quote)"
             @click="submitBill(true)"
           >
-            <AppIcon name="check" />确认生成账单并复制微信通知
+            <AppIcon name="check" />{{ simple ? '保存并复制微信账单' : '确认生成账单并复制微信通知' }}
           </button>
           <button
             type="button"
-            class="btn btn-block"
-            :disabled="Boolean(meterRegressionMsg)"
+            class="btn btn-block" :class="{ 'btn-primary btn-lg': simple }"
+            :disabled="Boolean(meterRegressionMsg) || (custom && !quote)"
             @click="submitBill(false)"
           >
-            仅保存账单
+            {{ simple ? '保存，回收租本' : '仅保存账单' }}
           </button>
         </div>
-        <div class="receipt-note">生成后可在下方「最近账单记录」里补录或撤回收款</div>
+        <div v-if="!simple" class="receipt-note">生成后可在下方「最近账单记录」里补录或撤回收款</div>
       </div>
     </div>
 

@@ -10,6 +10,7 @@ import type {
   RoomItem,
 } from './types/models'
 import { formatMoney, localCurrentMonth, localTodayIso } from './utils/format'
+import RentBook from './views/RentBook.vue'
 import AddRoomModal from './components/AddRoomModal.vue'
 import AppIcon from './components/AppIcon.vue'
 import BackupModal from './components/BackupModal.vue'
@@ -29,6 +30,9 @@ import RoomsView from './views/RoomsView.vue'
 
 type PageId = 'home' | 'rooms' | 'billing' | 'ledger'
 
+const simple = ref(true)
+const loaded = ref(false)
+const postponing = ref(false)
 const currentPage = ref<PageId>('home')
 const fontSize = ref<'std' | 'lg' | 'xl'>('lg')
 const ready = ref(false)
@@ -149,14 +153,17 @@ function showToast(msg: string, undoFn?: () => Promise<void>) {
   toastTimer = window.setTimeout(() => {
     toastVisible.value = false
     lastUndoFn.value = null
-  }, undoFn ? 6500 : 3500)
+  }, undoFn ? 20000 : 3500)
 }
 
 async function runUndo() {
   const fn = lastUndoFn.value
   lastUndoFn.value = null
   toastVisible.value = false
-  if (fn) await fn()
+  if (fn) {
+    try { await fn() }
+    catch (e) { showToast(e instanceof Error ? e.message : '撤回失败，请核对账本') }
+  }
 }
 
 function applyFont(size: 'std' | 'lg' | 'xl', persist = true) {
@@ -178,15 +185,16 @@ const fontLabel = computed(() => {
 const pageMeta = computed(() => {
   const todayStr = dashboard.value.today_chinese || dashboard.value.today
   const map: Record<PageId, [string, string]> = {
-    home: ['今日待办', `${todayStr} · 一眼看清今天谁该交钱、谁该出账`],
+    home: simple.value ? ['收租本', todayStr + ' · 点房号看明细'] : ['今日待办', `${todayStr} · 一眼看清今天谁该交钱、谁该出账`],
     rooms: ['全部房间', '点任意门牌号，就能查看这个房间的收款、抄表、续签和退租'],
-    billing: ['抄表与出账', '左边填水电表数，右边直接看收据效果，算完一键发微信'],
+    billing: simple.value ? ['算房租水电', '先核对房号和金额，保存后再记收到了多少钱'] : ['抄表与出账', '左边填水电表数，右边直接看收据效果，算完一键发微信'],
     ledger: ['收支账本', '本月收了多少、花了多少、净到手多少，清清楚楚'],
   }
   return map[currentPage.value]
 })
 
 function switchPage(page: PageId) {
+  if (page !== 'billing') billingTargetRoomNo.value = ''
   currentPage.value = page
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
@@ -209,6 +217,7 @@ async function refreshAll() {
   billingContext.value = billCtx
   ledger.value = ledgerData
   receiptPrefs.value = recPrefs
+  loaded.value = true
 }
 
 onMounted(async () => {
@@ -272,6 +281,7 @@ async function handleCollectSubmit(payload: {
   if (collectBusy.value) return
   collectBusy.value = true
   try {
+    const room = collectBill.value?.room_no || ''
     const res = await api.recordPayment(
       payload.billId,
       payload.amount,
@@ -283,11 +293,10 @@ async function handleCollectSubmit(payload: {
     const okRefresh = await safeRefresh()
     const suffix = okRefresh ? '' : '（界面刷新失败，请稍后重新打开页面）'
     showToast(
-      `已登记收款 ${formatMoney(payload.amount)}${res.settled ? '（已结清）' : ''}${suffix}`,
+      `${room} 室已收 ${formatMoney(payload.amount)}${res.settled ? '（已结清）' : ''}${suffix}`,
       async () => {
-        await api.undoBillPayment(payload.billId)
-        await safeRefresh()
-        showToast('已撤回刚才的收款记录')
+        await api.undoLastCollection(res.undo_token)
+        showToast(await safeRefresh() ? '已撤回刚才这一笔' : '已撤回，请重新打开账本')
       }
     )
   } catch (err) {
@@ -297,7 +306,16 @@ async function handleCollectSubmit(payload: {
   }
 }
 
-async function handleUndoPayment(billId: number) {
+function handleUndoPayment(billId: number) {
+  askConfirm({
+    title: '撤销整张账单的收款？',
+    message: '本单之前分次收到的钱和抹零都会撤销，整张账单将变回未收。',
+    confirmText: '撤销整单收款',
+    onConfirm: () => undoWholeBill(billId),
+  })
+}
+
+async function undoWholeBill(billId: number) {
   try {
     await api.undoBillPayment(billId)
     const okRefresh = await safeRefresh()
@@ -320,6 +338,7 @@ async function handleCreateBill(payload: Record<string, unknown>, copyWechat: bo
     return
   }
   const okRefresh = await safeRefresh()
+  if (simple.value && okRefresh) switchPage('home')
   if (copyWechat && res.bill_id) {
     try {
       const text = await api.getWechatText(res.bill_id)
@@ -335,6 +354,12 @@ async function handleCreateBill(payload: Record<string, unknown>, copyWechat: bo
   } else {
     showToast(okRefresh ? '已保存账单' : '账单已保存，但刷新列表失败，请稍后刷新')
   }
+}
+
+async function onReceiptSaved() {
+  postponing.value = false
+  receiptBill.value = null
+  showToast(await safeRefresh() ? '已更新收款单' : '已保存，但刷新列表失败')
 }
 
 async function handleEditBill(billId: number, payload: Record<string, unknown>) {
@@ -649,7 +674,7 @@ async function handleSavePayee(name: string) {
         </div>
         <div>
           <div class="brand-name">租房管家</div>
-          <div class="brand-sub">精修青绿 · 长辈友好版</div>
+          <div class="brand-sub">{{ simple ? '简洁模式' : '完整模式' }}</div>
         </div>
       </div>
 
@@ -660,8 +685,8 @@ async function handleSavePayee(name: string) {
           :class="{ active: currentPage === 'home' }"
           @click="switchPage('home')"
         >
-          <span class="nav-left"><AppIcon name="clipboard" />今日待办</span>
-          <span v-if="dashboard.todo_total > 0" class="nav-badge">{{ dashboard.todo_total }}</span>
+          <span class="nav-left"><AppIcon name="clipboard" /> {{ simple ? '收租本' : '今日待办' }}</span>
+          <span v-if="!simple && dashboard.todo_total > 0" class="nav-badge">{{ dashboard.todo_total }}</span>
         </button>
 
         <button
@@ -679,7 +704,7 @@ async function handleSavePayee(name: string) {
           :class="{ active: currentPage === 'billing' }"
           @click="switchPage('billing')"
         >
-          <span class="nav-left"><AppIcon name="receipt" />抄表出账</span>
+          <span class="nav-left"><AppIcon name="receipt" />{{ simple ? '算房租水电' : '抄表出账' }}</span>
         </button>
 
         <button
@@ -693,6 +718,7 @@ async function handleSavePayee(name: string) {
       </nav>
 
       <div class="side-foot">
+        <button class="btn" @click="simple = !simple; switchPage('home')">{{ simple ? '切换到完整模式' : '回到简洁模式' }}</button>
         <div>
           <div class="seg-label">
             <span>字体大小</span>
@@ -718,10 +744,10 @@ async function handleSavePayee(name: string) {
           <div class="topbar-sub">{{ pageMeta[1] }}</div>
         </div>
         <div class="topbar-actions">
-          <button type="button" class="btn btn-soft" @click="openBackupModal">
+          <button v-if="!simple" type="button" class="btn btn-soft" @click="openBackupModal">
             <AppIcon name="cloud" />备份与恢复
           </button>
-          <button type="button" class="btn btn-primary btn-lg" @click="switchPage('billing')">
+          <button v-if="!simple" type="button" class="btn btn-primary btn-lg" @click="switchPage('billing')">
             <AppIcon name="plus" />快速抄表出账
           </button>
         </div>
@@ -733,8 +759,15 @@ async function handleSavePayee(name: string) {
           <span>{{ loadError }}</span>
         </div>
 
+        <template v-if="currentPage === 'home' && simple">
+          <RentBook v-if="loaded" :dashboard="dashboard" :rooms="rooms"
+            @collect="collectBill = $event" @later="postponing = true; receiptBill = $event"
+            @receipt="receiptBill = $event" @room="openRoomDrawer" @add="showAddRoom = true"
+            @bill="goBillingWithRoom" @copy="handleCopyWechat" />
+          <p v-else-if="!loadError">正在读取账本…</p>
+        </template>
         <HomeView
-          v-if="currentPage === 'home'"
+          v-else-if="currentPage === 'home'"
           :dashboard="dashboard"
           @switch-page="switchPage"
           @open-collect="(b) => (collectBill = b)"
@@ -751,6 +784,7 @@ async function handleSavePayee(name: string) {
         />
 
         <BillingView
+          :simple="simple"
           v-else-if="currentPage === 'billing'"
           :occupied-rooms="billingContext.occupied_rooms"
           :recent-bills="billingContext.recent_bills"
@@ -784,6 +818,7 @@ async function handleSavePayee(name: string) {
 
     <!-- 弹窗与抽屉 -->
     <CollectModal
+      :simple="simple"
       :open="Boolean(collectBill)"
       :bill="collectBill"
       :busy="collectBusy"
@@ -822,6 +857,7 @@ async function handleSavePayee(name: string) {
     />
 
     <AddRoomModal
+      :simple="simple"
       :open="showAddRoom"
       :edit-room="editRoomTarget"
       @close="showAddRoom = false; editRoomTarget = null"
@@ -850,10 +886,12 @@ async function handleSavePayee(name: string) {
     />
 
     <ReceiptModal
+      :postponing="postponing"
       :open="Boolean(receiptBill)"
       :bill="receiptBill"
       :receipt-prefs="receiptPrefs"
-      @close="receiptBill = null"
+      @close="receiptBill = null; postponing = false"
+      @saved="onReceiptSaved"
       @print-bill="handlePrintBill"
       @copy-wechat="handleCopyWechat"
       @open-sign-pad="showSignPad = true"

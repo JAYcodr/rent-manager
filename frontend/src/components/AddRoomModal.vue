@@ -6,6 +6,7 @@ import AppIcon from './AppIcon.vue'
 import ModalDialog from './ModalDialog.vue'
 
 const props = defineProps<{
+  simple?: boolean
   open: boolean
   editRoom?: RoomItem | null
 }>()
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 
 const isEdit = computed(() => Boolean(props.editRoom))
 
+const quick = computed(() => props.simple && !isEdit.value)
 const form = reactive({
   room_no: '',
   status: '在租',
@@ -68,14 +70,14 @@ watch(
       form.status = '在租'
       form.tenant_name = ''
       form.phone = ''
-      form.monthly_rent = 2000
-      form.deposit = 2000
+      form.monthly_rent = quick.value ? 0 : 2000
+      form.deposit = quick.value ? 0 : 2000
       form.pay_cycle = 1
-      form.fixed_fee = 50
+      form.fixed_fee = quick.value ? 0 : 50
       form.fixed_fee_note = ''
-      form.water_price = 4.5
-      form.hot_water_price = 22
-      form.electric_price = 0.85
+      form.water_price = quick.value ? 0 : 4.5
+      form.hot_water_price = quick.value ? 0 : 22
+      form.electric_price = quick.value ? 0 : 0.85
       form.start_date = localTodayIso()
       form.next_pay_date = localTodayIso()
       form.end_date = ''
@@ -138,13 +140,9 @@ function onConfirm() {
           <label for="newTenant">租客姓名</label>
           <input id="newTenant" v-model="form.tenant_name" type="text" placeholder="例如：张伟" />
         </div>
-        <div class="field">
-          <label for="newPhone">联系电话</label>
-          <input id="newPhone" v-model="form.phone" type="text" placeholder="例如：138-0000-0000" />
-        </div>
       </template>
       <div class="field">
-        <label for="newRent">月租金（元）</label>
+        <label for="newRent">月租金（元，在租必填）</label>
         <input id="newRent" v-model.number="form.monthly_rent" type="number" step="10" />
       </div>
       <div class="field">
@@ -160,8 +158,22 @@ function onConfirm() {
           <option :value="12">年付（12 个月）</option>
         </select>
       </div>
+      <template v-if="form.status === '在租'">
+        <div class="field">
+          <label for="newStartDate">哪天开始租</label>
+          <input id="newStartDate" v-model="form.start_date" type="date" />
+        </div>
+        <div class="field">
+          <label for="newNextPay">下次交租日</label>
+          <input id="newNextPay" v-model="form.next_pay_date" type="date" />
+        </div>
+      </template>
+      <details :key="String(open)" class="field--full" :open="!quick">
+        <summary style="cursor:pointer;padding:10px 0">水电单价、表底、杂费和更多资料</summary>
+        <p v-if="quick">不填就只算房租。要算水电，请填写单价和入住时的表数。</p>
+        <div class="form-grid">
       <div class="field">
-        <label for="newFixed">每月固定杂费（元）</label>
+        <label for="newFixed">固定杂费（元）</label>
         <input id="newFixed" v-model.number="form.fixed_fee" type="number" step="1" />
       </div>
       <div class="field">
@@ -178,12 +190,8 @@ function onConfirm() {
       </div>
       <template v-if="form.status === '在租'">
         <div class="field">
-          <label for="newStartDate">起租日（退租核算依据）</label>
-          <input id="newStartDate" v-model="form.start_date" type="date" />
-        </div>
-        <div class="field">
-          <label for="newNextPay">下次交租日</label>
-          <input id="newNextPay" v-model="form.next_pay_date" type="date" />
+          <label for="newPhone">联系电话</label>
+          <input id="newPhone" v-model="form.phone" type="text" placeholder="例如：138-0000-0000" />
         </div>
         <div class="field">
           <label for="newEndDate">合同到期日（可选）</label>
@@ -208,11 +216,13 @@ function onConfirm() {
         <label for="newNotes">房间备注（可选，如家具清单/特殊约定）</label>
         <input id="newNotes" v-model="form.notes" type="text" placeholder="例如：含空调、洗衣机，物业费另算" />
       </div>
+        </div>
+      </details>
     </div>
 
     <template #footer>
       <button type="button" class="btn" @click="emit('close')">取消</button>
-      <button type="button" class="btn btn-primary btn-lg" :disabled="!form.room_no.trim()" @click="onConfirm">
+      <button type="button" class="btn btn-primary btn-lg" :disabled="!form.room_no.trim() || (quick && form.status === '在租' && !(form.monthly_rent > 0))" @click="onConfirm">
         <AppIcon name="check" />{{ isEdit ? '保存修改' : '保存房间' }}
       </button>
     </template>

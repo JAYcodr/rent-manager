@@ -74,7 +74,17 @@ async function callApi<T>(method: string, ...args: unknown[]): Promise<T> {
   return res.data as T
 }
 
+export interface RentQuote {
+  start: string
+  end: string
+  full_months: number
+  extra_days: number
+  rent_amount: number
+}
+
 export const api = {
+  previewRentPeriod: (room: number, month: string, start: string, end: string) =>
+    callApi<RentQuote>('preview_rent_period', room, month, start, end),
   getDashboard: (month?: string) => callApi<DashboardData>('get_dashboard', month ?? null),
   listRooms: (month?: string) => callApi<RoomItem[]>('list_rooms', month ?? null),
   getRoomDetail: (roomId: number) =>
@@ -130,7 +140,7 @@ export const api = {
     advanceNextPay: boolean,
     paymentMethod = '微信'
   ) =>
-    callApi<{ bill: BillItem; settled: boolean; advanced_next_pay_date: string }>(
+    callApi<{ bill: BillItem; settled: boolean; undo_token: string; advanced_next_pay_date: string }>(
       'record_payment',
       billId,
       amount,
@@ -138,6 +148,7 @@ export const api = {
       advanceNextPay,
       paymentMethod
     ),
+  undoLastCollection: (token: string) => callApi<boolean>('undo_last_collection', token),
   undoBillPayment: (billId: number) =>
     callApi<{ undone: boolean; bill: BillItem }>('undo_bill_payment', billId),
   getLedger: (year?: number, month?: string) =>

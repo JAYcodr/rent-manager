@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import RentPeriod from "./RentPeriod.vue"
+import { api, type RentQuote } from "../api/bridge"
+import { ref, watch, computed } from 'vue'
 import type { BillItem, ReceiptPrefs } from '../types/models'
 import { amountToChineseUpper, formatMoney, localTodayIso } from '../utils/format'
 import AppIcon from './AppIcon.vue'
@@ -7,6 +9,7 @@ import ModalDialog from './ModalDialog.vue'
 import ReceiptStamp from './ReceiptStamp.vue'
 
 const props = defineProps<{
+  postponing?: boolean
   open: boolean
   bill: BillItem | null
   receiptPrefs: ReceiptPrefs
@@ -14,6 +17,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  saved: []
   printBill: [billId: number]
   copyWechat: [billId: number]
   openSignPad: []
@@ -32,15 +36,88 @@ const displayDate = computed(() => {
   if (!props.bill) return ''
   return props.bill.paid_date || localTodayIso()
 })
+const editing = ref(false)
+const saving = ref(false)
+const changeRent = ref(false)
+const due = ref('')
+const error = ref('')
+const quote = ref<RentQuote | null>(null)
+
+function reset() {
+  editing.value = changeRent.value = false
+  due.value = props.bill?.due_date || ''
+  error.value = ''
+}
+watch(() => props.bill, () => {
+  reset()
+  if (props.bill && props.postponing) {
+    editing.value = true
+    postpone()
+  }
+}, { immediate: true })
+
+function postpone() {
+  const base = [props.bill?.due_date || '', localTodayIso()].sort()[1]
+  const [year, month, day] = base.split('-').map(Number)
+  const last = new Date(year, month + 1, 0).getDate()
+  due.value = new Date(Date.UTC(year, month, Math.min(day, last))).toISOString().slice(0, 10)
+}
+
+async function save() {
+  const b = props.bill
+  if (!b || saving.value || (changeRent.value && !quote.value)) return
+  saving.value = true
+  error.value = ''
+  try {
+    const fields: Record<string, unknown> = {}
+    if (due.value !== b.due_date && due.value) fields.due_date = due.value
+    if (changeRent.value && quote.value) {
+      fields.rent_start_date = quote.value.start
+      fields.rent_end_date = quote.value.end
+      fields.rent_amount = quote.value.rent_amount
+    }
+    await api.updateBillInfo(b.id, fields)
+    emit('saved')
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    saving.value = false
+  }
+}
 </script>
 
 <template>
   <ModalDialog
     :open="open"
-    :title="bill ? `房租与水电收款单 · ${bill.room_no} 室` : '房租与水电收款单'"
+    :title="postponing && bill ? bill.room_no + ' 室 · 还差 ' + formatMoney(bill.outstanding) : bill ? `房租与水电收款单 · ${bill.room_no} 室` : '房租与水电收款单'"
     @close="emit('close')"
   >
-    <div v-if="bill" class="receipt receipt--modal">
+    <div v-if="bill && !isPaid" class="field sub-box">
+      <button v-if="!editing" type="button" class="btn btn-soft" @click="editing = true">调整租期 / 延期收款</button>
+      <template v-else>
+        <div class="form-grid">
+          <div class="field"><label for="receiptDue">本单应收日</label><input id="receiptDue" v-model="due" type="date" /></div>
+          <button v-if="!postponing" type="button" class="btn" @click="postpone">延期到下月</button>
+        </div>
+        <strong v-if="postponing">改到 {{ due }} 再收，钱还记在账上。</strong>
+        <small v-else>延期仅调整应收日，欠款和原租期保留。过期账单从今天起顺延一个月。</small>
+        <template v-if="!postponing">
+        <label v-if="!bill.paid_amount && !bill.waive_amount && bill.rent_start_date" class="check">
+          <input v-model="changeRent" type="checkbox" />修改租期并重算房租
+        </label>
+        <small v-else>有收款、抹零或无租期的账单只能调整应收日。</small>
+        <RentPeriod v-if="changeRent" v-model="quote" :room-id="bill.room_id" :month="bill.bill_month"
+          :initial-start="bill.rent_start_date" :initial-end="bill.rent_end_date" />
+        <strong v-if="changeRent && quote">调整后应收 {{ formatMoney(bill.total_amount - bill.rent_amount + quote.rent_amount) }}</strong>
+        </template>
+        <span v-if="error" role="alert">{{ error }}</span>
+        <div class="cell-actions">
+          <button class="btn" :disabled="saving" @click="postponing ? emit('close') : reset()">取消</button>
+          <button class="btn btn-primary" :disabled="saving || (postponing && due <= (bill.due_date || localTodayIso())) || (changeRent ? !quote : !due || due === bill.due_date)" @click="save">{{ postponing ? '确认晚点收' : '保存调整' }}</button>
+        </div>
+      </template>
+    </div>
+    <div v-if="bill && !editing" class="receipt receipt--modal">
       <div class="receipt-head">
         <div class="receipt-title">房租与水电收款单</div>
         <div class="receipt-sub">
@@ -54,6 +131,7 @@ const displayDate = computed(() => {
             部分收款（已收 {{ formatMoney(bill.paid_amount) }}，尚欠 {{ formatMoney(bill.outstanding) }}）
           </span>
           <span v-else class="pill pill-red">待收款（尚欠 {{ formatMoney(bill.outstanding) }}）</span>
+          <span v-if="!isPaid && bill.due_date">应收日 {{ bill.due_date }}</span>
           <span class="receipt-date">日期：{{ displayDate }}</span>
         </div>
       </div>
@@ -132,7 +210,7 @@ const displayDate = computed(() => {
       </div>
     </div>
 
-    <template #footer>
+    <template v-if="!editing" #footer>
       <button type="button" class="btn" @click="emit('openSignPad')">
         <AppIcon name="pen" />设置电子签名
       </button>

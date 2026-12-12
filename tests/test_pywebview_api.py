@@ -26,6 +26,77 @@ class TestRentManagerApi(unittest.TestCase):
         db.DB_PATH = self._old_db_path
         self._tmp.cleanup()
 
+    def _flex_bill(self):
+        rid = db.add_room(room_no="A01", tenant_name="测试", monthly_rent=1500,
+                          start_date="2026-12-08", next_pay_date="2026-12-08",
+                          status=db.ROOM_STATUS_RENTED)
+        data = dict(room_id=rid, bill_month="2026-12", due_date="2026-12-08",
+                    custom_period=True, rent_start_date="2026-12-08",
+                    rent_end_date="2027-02-10", rent_amount=3150, water_fee=12,
+                    save_meter_reading=False, total_amount=1)
+        result = self.api.create_bill(data)
+        self.assertTrue(result["ok"], result)
+        return rid, result["data"]["bill_id"]
+
+    def test_custom_period_edit_and_advance(self):
+        rid, bid = self._flex_bill()
+        self.assertEqual(db.get_bill(bid)["total_amount"], 3162)
+        quote = self.api.preview_rent_period(rid, "2026-12", "2026-12-08", "2027-02-11")["data"]
+        self.assertEqual((quote["full_months"], quote["extra_days"]), (2, 4))
+        change = dict(rent_start_date="2026-12-08", rent_end_date="2027-02-11", rent_amount=3200)
+        self.assertFalse(self.api.update_bill_info(bid, dict(change, rent_amount=1))["ok"])
+        self.assertTrue(self.api.update_bill_info(bid, change)["ok"])
+        self.assertIn("2027-02-11", self.api.get_wechat_text(bid)["data"])
+        result = self.api.record_payment(bid, 3212)
+        self.assertEqual(result["data"]["advanced_next_pay_date"], "2027-02-12")
+        self.assertFalse(self.api.update_bill_info(bid, {"due_date": "2027-03-01"})["ok"])
+        self.assertTrue(self.api.undo_bill_payment(bid)["ok"])
+        self.assertEqual(db.get_room(rid)["next_pay_date"], "2026-12-08")
+
+    def test_defer_partial_without_skipping_period(self):
+        rid, bid = self._flex_bill()
+        self.assertTrue(self.api.record_payment(bid, 100)["ok"])
+        db.update_room(rid, next_pay_date="2027-02-11")
+        self.assertTrue(self.api.update_bill_info(bid, {"due_date": "2027-03-12"})["ok"])
+        bill = db.get_bill(bid)
+        self.assertEqual((bill["total_amount"], bill["paid_amount"], bill["rent_end_date"]),
+                         (3162, 100, "2027-02-10"))
+        self.assertFalse(self.api.update_bill_info(bid, dict(rent_start_date="2026-12-08",
+                         rent_end_date="2027-02-11", rent_amount=3200))["ok"])
+        self.assertEqual(self.api.record_payment(bid, 3062)["data"]["advanced_next_pay_date"], "")
+        self.assertEqual(db.get_room(rid)["next_pay_date"], "2027-02-11")
+
+    def test_period_overlap_does_not_change_due_or_total(self):
+        rid, bid = self._flex_bill()
+        db.add_bill(rid, "2027-02", rent_amount=1500, rent_start_date="2027-02-11",
+                    rent_end_date="2027-03-10")
+        result = self.api.update_bill_info(bid, dict(rent_start_date="2026-12-08",
+            rent_end_date="2027-02-11", rent_amount=3200, due_date="2027-02-20"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(db.get_bill(bid)["due_date"], "2026-12-08")
+        self.assertEqual(db.get_bill(bid)["total_amount"], 3162)
+
+    def test_quick_undo_only_latest_installment_and_waiver(self):
+        from rentmgr.services.payments import list_bill_payments
+
+        rid, bid = self._flex_bill()
+        first = self.api.record_payment(bid, 600)["data"]
+        second = self.api.record_payment(bid, 2560, 2)["data"]
+        self.assertTrue(second["settled"])
+        self.assertFalse(self.api.undo_last_collection(first["undo_token"])["ok"])
+        self.assertTrue(self.api.undo_last_collection(second["undo_token"])["ok"])
+        self.assertFalse(self.api.undo_last_collection(second["undo_token"])["ok"])
+        self.assertEqual(db.get_bill(bid), first["bill"])
+        self.assertEqual([p["amount"] for p in list_bill_payments(bill_id=bid)], [600])
+        self.assertEqual(db.get_room(rid)["next_pay_date"], "2026-12-08")
+
+    def test_quick_undo_refuses_changed_bill(self):
+        _, bid = self._flex_bill()
+        token = self.api.record_payment(bid, 200)["data"]["undo_token"]
+        self.api.update_bill_info(bid, {"due_date": "2027-02-01"})
+        self.assertFalse(self.api.undo_last_collection(token)["ok"])
+        self.assertEqual(db.get_bill(bid)["paid_amount"], 200)
+
     def test_full_rent_lifecycle(self) -> None:
         # 1. 新增在租房与空置房
         r1 = self.api.create_room(
