@@ -51,3 +51,8 @@ installer/vendor/
 /pages*.ps1
 /*.png
 /release-notes-*.md
+
+# 本机验收脚本（不入库）
+/chk.ps1
+/run_ui_isolated.py
+/run_desktop.cmd

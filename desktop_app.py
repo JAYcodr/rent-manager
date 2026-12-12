@@ -15,6 +15,10 @@ import tempfile
 import threading
 from pathlib import Path
 
+# WebView2 自带的月份/日期选择器跟随浏览器界面语言；不指定时在中文系统上也会
+# 显示 "March 2026" 这类英文月份，对长辈不友好。必须在创建窗口之前设置。
+os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--lang=zh-CN")
+
 import webview
 
 import database as db
