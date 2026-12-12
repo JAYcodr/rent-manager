@@ -1,5 +1,5 @@
 # 每次 PR / push：双系统 × Python 3.10 + 最新稳定版，跑数据库自检与红线测试。
-# 不改业务代码；工作目录为交付包内「源代码」。
+# 不改业务代码；工作目录为仓库根目录（main.py 所在处）。
 
 name: CI
 
@@ -22,7 +22,7 @@ jobs:
       PYTHONIOENCODING: utf-8
     defaults:
       run:
-        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+        working-directory: .
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +101,69 @@ jobs:
             python test_flow_redlines.py
           fi
 
+      - name: Run P1 safety tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p1_safety.py
+          else
+            python test_p1_safety.py
+          fi
+
+      - name: Run P3 history tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p3_history.py
+          else
+            python test_p3_history.py
+          fi
+
+      - name: Run P5 checkout tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p5_checkout.py
+          else
+            python test_p5_checkout.py
+          fi
+
+      - name: Run P6 stats tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p6_stats.py
+          else
+            python test_p6_stats.py
+          fi
+
+      - name: Run P4 collection tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p4_collect.py
+          else
+            python test_p4_collect.py
+          fi
+
+      - name: Run P7 pay cycle tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p7_cycle.py
+          else
+            python test_p7_cycle.py
+          fi
+
+      - name: Run P2 UX tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p2_ux.py
+          else
+            python test_p2_ux.py
+          fi
+
       - name: Run GUI billing flow tests
         shell: bash
         run: |
@@ -125,7 +188,7 @@ jobs:
       - name: Import rentmgr facade smoke
         shell: bash
         run: |
-          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 5; print('rentmgr OK', database.DB_FILENAME)"
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 11; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
 
   # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
   pyinstaller-smoke:
@@ -136,7 +199,7 @@ jobs:
       PYTHONIOENCODING: utf-8
     defaults:
       run:
-        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+        working-directory: .
     steps:
       - name: Checkout
         uses: actions/checkout@v4
