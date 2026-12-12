@@ -22,6 +22,7 @@ from rentmgr.repos.meters import (
 )
 from rentmgr.repos.rooms import get_room, update_room
 from rentmgr.services.billing import create_bill_with_optional_reading
+from rentmgr.services.hooks import _crash_point
 from rentmgr.services.payments import bill_outstanding
 
 
@@ -244,50 +245,51 @@ def move_in_tenant(
     water_reading = _reading(water, "水表底数")
     electric_reading = _reading(electric, "电表底数")
     hot_reading = _reading(hot_water, "热水表底数")
-    if any(value is not None for value in (water_reading, electric_reading, hot_reading)):
-        with get_connection() as conn:
+    reading_date = dt.date.today().isoformat()
+    has_reading = any(
+        value is not None for value in (water_reading, electric_reading, hot_reading)
+    )
+    with get_connection() as conn:
+        current = conn.execute(
+            "SELECT status FROM rooms WHERE id = ?", (int(room["id"]),)
+        ).fetchone()
+        if current is None:
+            raise ValueError("房源不存在")
+        if str(current["status"] or "") != ROOM_STATUS_VACANT:
+            raise ValueError("只有空置房源可以办理新租客入住")
+        if has_reading:
             _raise_if_meter_regression(
                 conn,
                 room_id=int(room["id"]),
-                record_date=dt.date.today().isoformat(),
+                record_date=reading_date,
                 water_reading=water_reading,
                 electric_reading=electric_reading,
                 hot_water_reading=hot_reading,
             )
-    previous = {
-        "tenant_name": room.get("tenant_name") or "",
-        "phone": room.get("phone") or "",
-        "monthly_rent": room.get("monthly_rent") or 0,
-        "deposit": room.get("deposit") or 0,
-        "start_date": room.get("start_date") or "",
-        "end_date": room.get("end_date") or "",
-        "next_pay_date": room.get("next_pay_date") or "",
-        "status": room.get("status") or ROOM_STATUS_VACANT,
-    }
-    update_room(
-        int(room["id"]),
-        tenant_name=name,
-        phone=str(phone or "").strip(),
-        monthly_rent=monthly_rent,
-        deposit=deposit,
-        start_date=start,
-        end_date=end_date,
-        next_pay_date=next_pay_date or start,
-        status=ROOM_STATUS_RENTED,
-    )
-    if any(value is not None for value in (water_reading, electric_reading, hot_reading)):
-        try:
+        update_room(
+            int(room["id"]),
+            tenant_name=name,
+            phone=str(phone or "").strip(),
+            monthly_rent=monthly_rent,
+            deposit=deposit,
+            start_date=start,
+            end_date=end_date,
+            next_pay_date=next_pay_date or start,
+            status=ROOM_STATUS_RENTED,
+            conn=conn,
+        )
+        # 崩溃演练：房源已改为在租、底数尚未写入；失败后应整单回滚。
+        _crash_point("after_move_in_before_reading")
+        if has_reading:
             add_meter_reading(
                 int(room["id"]),
-                dt.date.today().isoformat(),
+                reading_date,
                 water_reading,
                 electric_reading,
                 "新租客入住底数",
                 hot_water_reading=hot_reading,
+                conn=conn,
             )
-        except Exception:
-            update_room(int(room["id"]), **previous)
-            raise
     updated = get_room(int(room["id"])) or {}
     return updated
 

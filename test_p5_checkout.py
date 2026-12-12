@@ -112,6 +112,42 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(room["status"], db.ROOM_STATUS_VACANT)
         self.assertNotEqual(room.get("tenant_name"), "新租客")
 
+    def test_move_in_rolls_back_if_reading_write_stops(self) -> None:
+        room_id = db.add_room(
+            room_no="住-滚",
+            tenant_name="旧租客",
+            monthly_rent=1500,
+            status=db.ROOM_STATUS_RENTED,
+            start_date="2026-01-01",
+        )
+        db.add_meter_reading(room_id, "2026-01-01", 20, 40, "底数")
+        db.checkout_room(room_id, self.today)
+        before = len(db.list_meter_readings(room_id))
+
+        def stop(name: str) -> None:
+            if name == "after_move_in_before_reading":
+                raise RuntimeError("模拟入住中断")
+
+        old_hook = db._CRASH_HOOK
+        db._CRASH_HOOK = stop
+        try:
+            with self.assertRaises(RuntimeError):
+                db.move_in_tenant(
+                    room_id,
+                    "新租客",
+                    monthly_rent=1600,
+                    deposit=1600,
+                    start_date=self.today,
+                    water=21,
+                    electric=41,
+                )
+        finally:
+            db._CRASH_HOOK = old_hook
+        room = db.get_room(room_id) or {}
+        self.assertEqual(room["status"], db.ROOM_STATUS_VACANT)
+        self.assertNotEqual(room.get("tenant_name"), "新租客")
+        self.assertEqual(len(db.list_meter_readings(room_id)), before)
+
     def test_checkout_rolls_back_when_vacate_fails(self) -> None:
         room_id = db.add_room(
             room_no="滚-1",
