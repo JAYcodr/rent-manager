@@ -419,7 +419,7 @@ def _run_self_test() -> int:
             check(
                 "V2 旧库升级到 V5",
                 version_now == _SCHEMA_VERSION
-                and version_now == 10
+                and version_now == 11
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(

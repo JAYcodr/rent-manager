@@ -166,6 +166,89 @@ class PayCycleTests(unittest.TestCase):
             version = check.execute("PRAGMA user_version").fetchone()[0]
         self.assertEqual(version, db._SCHEMA_VERSION)
 
+    def test_version_10_without_advance_column_upgrades(self) -> None:
+        path = db.DB_PATH
+        if os.path.exists(path):
+            os.remove(path)
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE rooms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_no TEXT NOT NULL UNIQUE,
+                tenant_name TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                monthly_rent REAL NOT NULL DEFAULT 0,
+                deposit REAL NOT NULL DEFAULT 0,
+                water_price REAL NOT NULL DEFAULT 0,
+                electric_price REAL NOT NULL DEFAULT 0,
+                hot_water_price REAL NOT NULL DEFAULT 0,
+                fixed_fee REAL NOT NULL DEFAULT 0,
+                start_date TEXT NOT NULL DEFAULT '',
+                end_date TEXT NOT NULL DEFAULT '',
+                next_pay_date TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '在租',
+                notes TEXT NOT NULL DEFAULT '',
+                fixed_fee_note TEXT NOT NULL DEFAULT '',
+                pay_cycle INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE bills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id INTEGER NOT NULL,
+                bill_month TEXT NOT NULL,
+                rent_amount REAL NOT NULL DEFAULT 0,
+                water_usage REAL NOT NULL DEFAULT 0,
+                water_fee REAL NOT NULL DEFAULT 0,
+                electric_usage REAL NOT NULL DEFAULT 0,
+                electric_fee REAL NOT NULL DEFAULT 0,
+                hot_water_usage REAL NOT NULL DEFAULT 0,
+                hot_water_fee REAL NOT NULL DEFAULT 0,
+                other_fee REAL NOT NULL DEFAULT 0,
+                total_amount REAL NOT NULL DEFAULT 0,
+                due_date TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '未收'
+                    CHECK (status IN ('未收', '部分收', '已收')),
+                paid_date TEXT NOT NULL DEFAULT '',
+                reading_date TEXT NOT NULL DEFAULT '',
+                prev_water_reading REAL,
+                prev_electric_reading REAL,
+                current_water_reading REAL,
+                current_electric_reading REAL,
+                prev_hot_water_reading REAL,
+                current_hot_water_reading REAL,
+                rent_start_date TEXT NOT NULL DEFAULT '',
+                rent_end_date TEXT NOT NULL DEFAULT '',
+                rent_calc_note TEXT NOT NULL DEFAULT '',
+                tenant_name TEXT NOT NULL DEFAULT '',
+                paid_amount REAL NOT NULL DEFAULT 0,
+                waive_amount REAL NOT NULL DEFAULT 0,
+                payment_method TEXT NOT NULL DEFAULT '',
+                pay_advanced INTEGER NOT NULL DEFAULT 0,
+                pay_advance_from TEXT NOT NULL DEFAULT '',
+                extra_fee_note TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO rooms (room_no, tenant_name, monthly_rent, pay_cycle, status)
+            VALUES ('旧-10', '旧客', 1600, 3, '在租');
+            INSERT INTO bills (
+                room_id, bill_month, rent_amount, total_amount, due_date, status, tenant_name
+            ) VALUES (1, '2026-02', 1600, 1600, '2026-02-01', '未收', '旧客');
+            PRAGMA user_version = 10;
+            """
+        )
+        conn.commit()
+        conn.close()
+        db.init_db()
+        bill = db.list_bills()[0]
+        self.assertEqual(float(bill["total_amount"]), 1600)
+        self.assertEqual(bill.get("pay_advance_to"), "")
+        new_id = db.add_bill(room_id=1, bill_month="2026-05", rent_amount=4800, due_date="2026-05-01")
+        self.assertEqual(float(db.get_bill(new_id)["rent_amount"]), 4800)
+        with db.get_connection() as check:
+            version = check.execute("PRAGMA user_version").fetchone()[0]
+            columns = {row[1] for row in check.execute("PRAGMA table_info(bills)")}
+        self.assertEqual(version, db._SCHEMA_VERSION)
+        self.assertIn("pay_advance_to", columns)
+
 
 class PayCycleGuiTests(unittest.TestCase):
     def setUp(self) -> None:

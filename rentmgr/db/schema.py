@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 10
+_SCHEMA_VERSION = 11
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -783,12 +783,12 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     )
 
     # V10：付款周期月数。旧房源默认 1（月付），不改金额。
-    # 顺延后的交租日单独记下，撤销时不按后来改过的付款周期重算。
     _ensure_columns(
         conn,
         "rooms",
         (("pay_cycle", "INTEGER NOT NULL DEFAULT 1"),),
     )
+    # V11：记下顺延后的交租日。已升到 V10 但还没有这一列的库也要补上。
     _ensure_columns(
         conn,
         "bills",
