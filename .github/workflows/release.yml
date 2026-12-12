@@ -11,7 +11,7 @@ on:
 
 defaults:
   run:
-    working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+    working-directory: .
 
 jobs:
   windows-folder-build:
@@ -85,6 +85,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: 租房管家_文件夹版-${{ github.ref_name }}
-          path: 租房管家_源代码与程序包_2026-12-12/源代码/dist/租房管家_文件夹版
+          path: dist/租房管家_文件夹版
           if-no-files-found: error
           retention-days: 30

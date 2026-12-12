@@ -3,7 +3,7 @@
 阶段 A 只测量、写报告，不改业务行为。输出 Markdown 到 stdout；
 也可由调用方重定向到 Context 的 internal/perf-baseline.md。
 
-运行（在「源代码」目录）::
+运行（在仓库根目录）::
 
     python tests/bench_perf_baseline.py
     python tests/bench_perf_baseline.py --rooms 3000 --bills-per-room 3
@@ -426,7 +426,7 @@ def render_markdown(data: dict[str, Any]) -> str:
             "## 重跑命令",
             "",
             "```bash",
-            "cd 租房管家_源代码与程序包_2026-12-12/源代码",
+            "# 在仓库根目录执行",
             "python tests/bench_perf_baseline.py --rooms 3000 --bills-per-room 3",
             "```",
             "",

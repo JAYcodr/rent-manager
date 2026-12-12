@@ -7,7 +7,7 @@
   启动预警结构、通知正文、V2→V4 迁移金额指纹）。
 * 重构后若行为漂移，此处应失败；有意改行为时用 --update-golden 重写夹具。
 
-运行（在「源代码」目录）::
+运行（在仓库根目录）::
 
     python tests/test_characterization_golden.py
     python tests/test_characterization_golden.py --update-golden
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-# 允许从「源代码」根目录或 tests/ 子目录直接运行。
+# 允许从仓库根目录或 tests/ 子目录直接运行。
 _SOURCE_ROOT = Path(__file__).resolve().parents[1]
 if str(_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(_SOURCE_ROOT))

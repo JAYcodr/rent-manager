@@ -28,7 +28,7 @@
 
 三、源代码
 ----------
-“源代码”文件夹用于维护和审阅，包含：
+仓库根目录就是源码，用于维护和审阅，包含：
   database.py
   main.py
   exporter.py
@@ -38,8 +38,9 @@
   build_exe.bat
   notify_config.json
 
-源代码不含 rent.db，避免误覆盖家里已有的租房数据。
-运行源码需要 Python 3.10 或更高版本，无第三方依赖：
+源码不含 rent.db，避免误覆盖家里已有的租房数据。
+运行源码需要 Python 3.10 或更高版本，无第三方依赖。
+在仓库根目录执行：
   python main.py
 
 金额计算统一用 Decimal，四舍五入到分（ROUND_HALF_UP，不是银行家舍入），
@@ -63,9 +64,9 @@
 
 五、开发 / 测试 / 发版流程
 --------------------------
-源代码目录（本包「源代码」文件夹）无第三方运行时依赖。
+仓库根目录无第三方运行时依赖。
 
-【本地自检】在「源代码」目录执行：
+【本地自检】在仓库根目录执行：
   python database.py
   python test_billing_safety.py
   python test_upgrade_restore_drill.py

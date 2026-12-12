@@ -1,5 +1,5 @@
 # 每次 PR / push：双系统 × Python 3.10 + 最新稳定版，跑数据库自检与红线测试。
-# 不改业务代码；工作目录为交付包内「源代码」。
+# 不改业务代码；工作目录为仓库根目录（main.py 所在处）。
 
 name: CI
 
@@ -22,7 +22,7 @@ jobs:
       PYTHONIOENCODING: utf-8
     defaults:
       run:
-        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+        working-directory: .
     strategy:
       fail-fast: false
       matrix:
@@ -190,7 +190,7 @@ jobs:
       PYTHONIOENCODING: utf-8
     defaults:
       run:
-        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+        working-directory: .
     steps:
       - name: Checkout
         uses: actions/checkout@v4

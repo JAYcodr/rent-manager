@@ -1,7 +1,7 @@
 """数据库路径常量与解析。
 
-``_application_dir`` 在源码模式下指向「源代码」根目录（main.py / database.py 同级），
-即本文件 ``rentmgr/db/`` 的上两级，与迁出前 ``database.py`` 的 ``__file__`` 目录一致。
+``_application_dir`` 在源码模式下指向仓库根目录（main.py / database.py 同级），
+即本文件 ``rentmgr/db/`` 的上两级。
 打包后仍用 exe 目录。
 
 测试通过 ``database.DB_PATH = ...`` 切换库路径时，``_resolve_db_path`` 会读取门面模块
@@ -29,7 +29,7 @@ def _application_dir() -> str:
         executable = getattr(sys, "executable", "")
         if executable:
             return os.path.dirname(os.path.abspath(executable))
-    # rentmgr/db/connection_paths.py → parents[2] == 源代码根
+    # rentmgr/db/connection_paths.py → parents[2] == 仓库根
     return str(Path(__file__).resolve().parents[2])
 
 
