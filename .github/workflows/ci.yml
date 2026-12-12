@@ -146,6 +146,15 @@ jobs:
             python test_p4_collect.py
           fi
 
+      - name: Run P7 pay cycle tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p7_cycle.py
+          else
+            python test_p7_cycle.py
+          fi
+
       - name: Run P2 UX tests
         shell: bash
         run: |
@@ -179,7 +188,7 @@ jobs:
       - name: Import rentmgr facade smoke
         shell: bash
         run: |
-          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 9; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 10; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
 
   # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
   pyinstaller-smoke:

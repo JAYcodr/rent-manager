@@ -1096,6 +1096,13 @@ class RentApp(tk.Tk):
             command=self._on_move_in_room,
         )
         self.move_in_btn.pack(side="left", padx=(0, 8))
+        self.renew_btn = ttk.Button(
+            actions,
+            text="续签一年",
+            style="Ghost.TButton",
+            command=self._on_renew_room,
+        )
+        self.renew_btn.pack(side="left", padx=(0, 8))
         self.delete_room_btn = ttk.Button(
             actions,
             text="停用/删除",
@@ -1685,6 +1692,8 @@ class RentApp(tk.Tk):
             self.checkout_btn.state(state)
         if hasattr(self, "move_in_btn"):
             self.move_in_btn.state(state)
+        if hasattr(self, "renew_btn"):
+            self.renew_btn.state(state)
         if hasattr(self, "export_room_btn"):
             self.export_room_btn.state(state)
 
@@ -1778,6 +1787,34 @@ class RentApp(tk.Tk):
         if dialog.saved:
             self.refresh_rooms(select_id=int(room["id"]))
             self.refresh_home()
+
+    def _on_renew_room(self) -> None:
+        room = self._selected_room_record()
+        if room is None:
+            return
+        if room.get("status") != db.ROOM_STATUS_RENTED:
+            messagebox.showinfo("不能续签", "只有在租房源可以续签。", parent=self)
+            return
+        old_end = str(room.get("end_date") or "").strip() or "未填写"
+        if not messagebox.askyesno(
+            "续签一年",
+            f"将把房号 {room.get('room_no')} 的合同到期日从 {old_end} 顺延 12 个月。\n"
+            "月租、押金、下次交租日和已有账单都不会改。",
+            parent=self,
+        ):
+            return
+        try:
+            result = db.renew_room(int(room["id"]), 12)
+        except Exception as exc:
+            messagebox.showerror("续签失败", str(exc), parent=self)
+            return
+        self.refresh_rooms(select_id=int(room["id"]))
+        self.refresh_home()
+        messagebox.showinfo(
+            "已续签",
+            f"合同到期日已改为 {result['end_date']}。",
+            parent=self,
+        )
 
     def _open_room_dialog(self, room_id: int | None) -> None:
         try:

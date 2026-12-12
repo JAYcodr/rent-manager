@@ -31,12 +31,18 @@ def align_pay_day_to_month(bill_month: str, pay_day: int) -> str:
 
 
 def default_rent_period_for_pay_day(
-    bill_month: str, pay_day: int
+    bill_month: str, pay_day: int, months: int = 1
 ) -> tuple[str, str]:
-    """按账单月份与交租日号生成默认结算周期（满 1 个对日月）。"""
+    """按账单月份与交租日号生成默认结算周期（满 months 个对日月）。"""
     start_text = align_pay_day_to_month(bill_month, pay_day)
     start = dt.date.fromisoformat(start_text)
-    end = _period_full_month_end(start, 1)
+    try:
+        span = int(months)
+    except (TypeError, ValueError):
+        span = 1
+    if span < 1:
+        span = 1
+    end = _period_full_month_end(start, span)
     return start_text, end.isoformat()
 
 

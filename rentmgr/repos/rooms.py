@@ -19,6 +19,37 @@ from rentmgr.domain.norms import (
 from rentmgr.repos.common import _fetch_all, _fetch_one
 
 
+PAY_CYCLE_MONTHS = (1, 3, 6, 12)
+PAY_CYCLE_LABELS = {1: "月付", 3: "季付", 6: "半年付", 12: "年付"}
+
+
+def _norm_pay_cycle(value: Any) -> int:
+    if value is None or value == "":
+        return 1
+    if isinstance(value, str):
+        text = value.strip()
+        for months, label in PAY_CYCLE_LABELS.items():
+            if text == label:
+                return months
+        value = text
+    try:
+        months = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("付款周期只能是月付、季付、半年付或年付") from None
+    if months not in PAY_CYCLE_MONTHS:
+        raise ValueError("付款周期只能是月付、季付、半年付或年付")
+    return months
+
+
+def pay_cycle_months(room: Mapping[str, Any] | None) -> int:
+    if not room:
+        return 1
+    try:
+        return _norm_pay_cycle(room.get("pay_cycle", 1))
+    except ValueError:
+        return 1
+
+
 def _norm_room_values(fields: Mapping[str, Any]) -> dict[str, Any]:
     values: dict[str, Any] = {}
     for field, value in fields.items():
@@ -35,7 +66,9 @@ def _norm_room_values(fields: Mapping[str, Any]) -> dict[str, Any]:
             values[field] = _norm_money(value, field)
         elif field in _ROOM_DATE_COLUMNS:
             values[field] = _norm_date(value, field)
-        else:  # tenant_name / phone / notes
+        elif field == "pay_cycle":
+            values[field] = _norm_pay_cycle(value)
+        else:  # tenant_name / phone / notes / fixed_fee_note
             values[field] = _clean_text(value)
     return values
 
@@ -56,6 +89,7 @@ def add_room(
     notes: str = "",
     hot_water_price: float = 0.0,
     fixed_fee_note: str = "",
+    pay_cycle: int = 1,
     *,
     conn: sqlite3.Connection | None = None,
 ) -> int:
@@ -80,6 +114,7 @@ def add_room(
             "status": status,
             "notes": notes,
             "fixed_fee_note": fixed_fee_note,
+            "pay_cycle": pay_cycle,
         }
     )
     columns = ", ".join(_ROOM_COLUMNS)

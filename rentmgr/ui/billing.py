@@ -16,6 +16,7 @@ from rentmgr.ui.dialogs.meter import MeterReadingDialog
 from rentmgr.ui.dialogs.meter_history import MeterHistoryDialog
 from rentmgr.ui.formatters import (
     ReadingValidationError,
+    add_months,
     add_one_month,
     chinese_month_text,
     date_text,
@@ -921,7 +922,7 @@ class BillingPage(ttk.Frame):
         try:
             due = db.align_pay_day_to_month(bill_month, pay_day)
             start, end = db.default_rent_period_for_pay_day(
-                bill_month, pay_day
+                bill_month, pay_day, db.pay_cycle_months(room)
             )
         except (ValueError, OverflowError):
             return False
@@ -938,7 +939,7 @@ class BillingPage(ttk.Frame):
         if bill_month is not None:
             try:
                 return db.default_rent_period_for_pay_day(
-                    bill_month, pay_day
+                    bill_month, pay_day, db.pay_cycle_months(room)
                 )
             except (ValueError, OverflowError):
                 pass
@@ -951,6 +952,9 @@ class BillingPage(ttk.Frame):
             except (ValueError, OverflowError):
                 start = today.replace(day=1)
         end = default_rent_end_date(start)
+        months = db.pay_cycle_months(room)
+        if months > 1:
+            end = db._period_full_month_end(start, months)
         return start.isoformat(), end.isoformat()
 
     def _update_reading_buttons(
@@ -2345,7 +2349,7 @@ class BillingPage(ttk.Frame):
         except (ValueError, OverflowError):
             base_date = dt.date.today()
         try:
-            new_next = add_one_month(base_date).isoformat()
+            new_next = add_months(base_date, db.pay_cycle_months(room)).isoformat()
         except ValueError as exc:
             self._set_status("账单已收齐，但无法自动顺延下次交租日。", "warning")
             messagebox.showwarning(
@@ -2494,7 +2498,9 @@ class BillingPage(ttk.Frame):
         if not base_text:
             return False
         try:
-            advanced = add_one_month(dt.date.fromisoformat(base_text)).isoformat()
+            advanced = add_months(
+                dt.date.fromisoformat(base_text), db.pay_cycle_months(room)
+            ).isoformat()
         except (ValueError, OverflowError):
             return False
         current = str(room.get("next_pay_date") or "").strip()

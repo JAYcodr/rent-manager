@@ -84,15 +84,32 @@ def add_one_month(value: dt.date) -> dt.date:
 
     例如 2026-01-31 -> 2026-02-28，2024-01-31 -> 2024-02-29。
     """
+    return add_months(value, 1)
+
+
+def add_months(value: dt.date, months: int) -> dt.date:
+    """按现有「下月同一天，没有这一天就取月末」连加 months 个月。
+
+    每次只加一个月，所以 1 月 31 日加 2 个月会先到 2 月 28 日，再到 3 月 28 日。
+    """
     if not isinstance(value, dt.date):
-        raise ValueError("日期无效，无法顺延一个月。")
+        raise ValueError("日期无效，无法顺延。")
     try:
-        year = value.year + (value.month // 12)
-        month = value.month % 12 + 1
-        day = min(value.day, calendar.monthrange(year, month)[1])
-        return dt.date(year, month, day)
+        steps = int(months)
+    except (TypeError, ValueError):
+        raise ValueError("顺延月数无效。") from None
+    if steps < 1:
+        raise ValueError("顺延月数必须大于 0。")
+    result = value
+    try:
+        for _ in range(steps):
+            year = result.year + (result.month // 12)
+            month = result.month % 12 + 1
+            day = min(result.day, calendar.monthrange(year, month)[1])
+            result = dt.date(year, month, day)
+        return result
     except (ValueError, OverflowError):
-        raise ValueError("日期超出可处理范围，无法顺延一个月。") from None
+        raise ValueError("日期超出可处理范围，无法顺延。") from None
 
 
 def should_offer_next_pay_advance(

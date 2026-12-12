@@ -212,16 +212,24 @@ class RoomDialog(tk.Toplevel):
         start_entry.bind("<FocusOut>", self._suggest_dates_from_start)
         self._add_text_row(left_body, 5, "合同到期日", "end_date")
         self._add_text_row(left_body, 6, "下次交租日", "next_pay_date")
+        self.vars["pay_cycle"] = tk.StringVar(value="月付")
+        self._add_combo_row(
+            left_body,
+            7,
+            "付款周期",
+            "pay_cycle",
+            values=["月付", "季付", "半年付", "年付"],
+        )
         tk.Label(
             left_body,
-            text="提示：空置房源不参与预警；填写交租日/到期日后，首页才会提醒。",
+            text="提示：空置房源不参与预警；填写交租日/到期日后，首页才会提醒。季付、半年付、年付会把默认结算周期和收齐后的交租日按对应月数顺延。",
             bg=CARD,
             fg=MUTED,
             font=self._small_font,
             anchor="w",
             justify="left",
             wraplength=330,
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         right = tk.Frame(content, bg=BG)
         right.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
@@ -502,6 +510,8 @@ class RoomDialog(tk.Toplevel):
         ):
             self.vars[key].set(number_to_text(room.get(key)))
         self.vars["fixed_fee_note"].set(str(room.get("fixed_fee_note") or ""))
+        cycle = db.pay_cycle_months(room)
+        self.vars["pay_cycle"].set(db.PAY_CYCLE_LABELS.get(cycle, "月付"))
         self.notes_text.delete("1.0", "end")
         self.notes_text.insert("1.0", str(room.get("notes") or ""))
 
@@ -673,6 +683,7 @@ class RoomDialog(tk.Toplevel):
             "next_pay_date": next_pay_date,
             "status": self.vars["status"].get().strip(),
             "notes": self.notes_text.get("1.0", "end-1c").strip(),
+            "pay_cycle": self.vars["pay_cycle"].get().strip() or "月付",
         }
 
         initial: dict[str, Any] | None = None

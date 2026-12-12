@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 9
+_SCHEMA_VERSION = 10
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -39,6 +39,7 @@ _ROOM_COLUMNS = (
     "status",
     "notes",
     "fixed_fee_note",
+    "pay_cycle",
 )
 
 _ROOM_MONEY_COLUMNS = (
@@ -169,7 +170,8 @@ CREATE TABLE IF NOT EXISTS rooms (
     status        TEXT    NOT NULL DEFAULT '在租'
                           CHECK (status IN ('在租', '空置')),
     notes         TEXT    NOT NULL DEFAULT '',
-    fixed_fee_note TEXT   NOT NULL DEFAULT ''
+    fixed_fee_note TEXT   NOT NULL DEFAULT '',
+    pay_cycle     INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS meter_readings (
@@ -776,6 +778,13 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_expenses_date "
         "ON expenses (expense_date DESC, id DESC)"
+    )
+
+    # V10：付款周期月数。旧房源默认 1（月付），不改金额。
+    _ensure_columns(
+        conn,
+        "rooms",
+        (("pay_cycle", "INTEGER NOT NULL DEFAULT 1"),),
     )
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")

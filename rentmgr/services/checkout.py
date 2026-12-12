@@ -319,7 +319,9 @@ def _batch_period(room: dict, month: str) -> tuple[str, str]:
 
     pay = str(room.get("next_pay_date") or room.get("start_date") or "")
     day = int(pay[8:10]) if len(pay) >= 10 and pay[8:10].isdigit() else 1
-    return default_rent_period_for_pay_day(month, day)
+    from rentmgr.repos.rooms import pay_cycle_months
+
+    return default_rent_period_for_pay_day(month, day, pay_cycle_months(room))
 
 
 def _batch_amounts(room: dict, start: str, end: str, row: dict[str, Any]) -> dict[str, Any]:

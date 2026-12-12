@@ -164,16 +164,20 @@ if __name__ == "__main__":
 
 from rentmgr.repos.common import _fetch_all, _fetch_one, _require_room
 from rentmgr.repos.rooms import (
+    PAY_CYCLE_LABELS,
+    PAY_CYCLE_MONTHS,
     _norm_room_values,
     add_room,
     deactivate_room,
     delete_room,
     get_room,
+    pay_cycle_months,
     room_history_counts,
     get_room_by_no,
     list_rooms,
     update_room,
 )
+from rentmgr.services.renewal import renew_room
 from rentmgr.repos.meters import (
     _METER_READING_LABELS,
     _insert_meter_reading,
@@ -415,7 +419,7 @@ def _run_self_test() -> int:
             check(
                 "V2 旧库升级到 V5",
                 version_now == _SCHEMA_VERSION
-                and version_now == 9
+                and version_now == 10
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(
@@ -1456,6 +1460,10 @@ __all__ = [
     "align_pay_day_to_month",
     "default_rent_period_for_pay_day",
     "calculate_period_rent",
+    "pay_cycle_months",
+    "PAY_CYCLE_MONTHS",
+    "PAY_CYCLE_LABELS",
+    "renew_room",
 ]
 
 
