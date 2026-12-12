@@ -1,10 +1,12 @@
 {
   "enabled": false,
-  "smtp_host": "",
+  "smtp_host": "smtp.qq.com",
   "smtp_port": 465,
-  "smtp_user": "",
-  "smtp_password": "",
-  "to_email": "",
-  "pay_days": 3,
-  "contract_days": 30
+  "sender_email": "",
+  "auth_code": "",
+  "receiver_email": "",
+  "send_time": "09:00",
+  "pay_days": 0,
+  "contract_days": 30,
+  "skip_if_empty": true
 }

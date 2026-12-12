@@ -64,7 +64,7 @@ class NotifySettingsDialog(tk.Toplevel):
             value=str(self._config.get("receiver_email") or "")
         )
         self.pay_days_var = tk.StringVar(
-            value=str(self._config.get("pay_days", 7))
+            value=str(self._config.get("pay_days", 0))
         )
         self.contract_days_var = tk.StringVar(
             value=str(self._config.get("contract_days", 30))
@@ -98,7 +98,7 @@ class NotifySettingsDialog(tk.Toplevel):
         ).pack(anchor="w")
         tk.Label(
             header,
-            text="通过 QQ 邮箱发送，微信“QQ邮箱提醒”接收；软件需保持运行。",
+            text="到期提醒一次，未处理每隔 7 天再提醒。软件需保持运行。",
             bg=BG,
             fg=MUTED,
             font=(self.family, max(10, 9 + self.app.font_scale_offset)),
@@ -186,12 +186,12 @@ class NotifySettingsDialog(tk.Toplevel):
         card.columnconfigure(1, weight=1)
 
         self._check_row(
-            card, 0, "启用每日自动手机通知", self.enabled_var
+            card, 0, "开启收租提醒", self.enabled_var
         )
 
         row = 1
         time_entry = self._field_row(
-            card, row, "每日推送时间", self.send_time_var, "例如 09:00"
+            card, row, "每日检查时间", self.send_time_var, "例如 09:00"
         )
         time_entry.configure(width=12)
         row += 1
@@ -442,7 +442,7 @@ class NotifySettingsDialog(tk.Toplevel):
     def _collect_config(self, require_credentials: bool) -> dict[str, Any]:
         send_time = self.send_time_var.get().strip()
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", send_time):
-            raise ValueError("每日推送时间格式应为 HH:MM，例如 09:00。")
+            raise ValueError("每日检查时间格式应为 HH:MM，例如 09:00。")
         try:
             pay_days = int(self.pay_days_var.get().strip())
             contract_days = int(self.contract_days_var.get().strip())
@@ -513,7 +513,7 @@ class NotifySettingsDialog(tk.Toplevel):
         if not bool(self.enabled_var.get()):
             messagebox.showwarning(
                 "请先启用",
-                "请先勾选“启用每日自动手机通知”并保存，再执行立即检查。",
+                "请先勾选“开启收租提醒”并保存，再执行立即检查。",
                 parent=self,
             )
             return

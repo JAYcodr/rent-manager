@@ -82,7 +82,26 @@ export interface RentQuote {
   rent_amount: number
 }
 
+export interface PhoneConfig {
+  enabled: boolean
+  sender_email: string
+  receiver_email: string
+  has_code: boolean
+  send_time: string
+  pay_days: number
+  contract_days: number
+  skip_if_empty: boolean
+}
+export interface PhoneState {
+  last_sent_date: string
+  last_attempt_time: string
+  last_result: string
+}
+
 export const api = {
+  phoneStatus: () => callApi<PhoneState & Pick<PhoneConfig, 'enabled' | 'send_time'>>('phone_status'),
+  phoneSettings: () => callApi<{config: PhoneConfig; state: PhoneState; preview: string}>('phone_settings'),
+  phoneAction: (action: string, payload: Record<string, unknown>) => callApi<string>('phone_action', action, payload),
   previewRentPeriod: (room: number, month: string, start: string, end: string) =>
     callApi<RentQuote>('preview_rent_period', room, month, start, end),
   getDashboard: (month?: string) => callApi<DashboardData>('get_dashboard', month ?? null),

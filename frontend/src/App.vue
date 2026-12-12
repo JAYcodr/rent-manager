@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, waitForPywebview } from './api/bridge'
 import type {
   BackupInfo,
@@ -10,6 +10,7 @@ import type {
   RoomItem,
 } from './types/models'
 import { formatMoney, localCurrentMonth, localTodayIso } from './utils/format'
+import PhoneSettings from './components/PhoneSettings.vue'
 import RentBook from './views/RentBook.vue'
 import AddRoomModal from './components/AddRoomModal.vue'
 import AppIcon from './components/AppIcon.vue'
@@ -29,6 +30,19 @@ import LedgerView from './views/LedgerView.vue'
 import RoomsView from './views/RoomsView.vue'
 
 type PageId = 'home' | 'rooms' | 'billing' | 'ledger'
+
+const phoneOpen = ref(false)
+const phoneLabel = ref('手机通知')
+let phoneTimer: number | undefined
+async function refreshPhone() {
+  try {
+    const state = await api.phoneStatus()
+    phoneLabel.value = !state.enabled ? '手机通知 · 未开启'
+      : state.last_result.startsWith('失败') ? '手机通知 · 发送失败'
+      : '手机通知 · 已开启 ' + state.send_time
+  } catch { phoneLabel.value = '手机通知 · 请检查设置' }
+}
+onUnmounted(() => window.clearInterval(phoneTimer))
 
 const simple = ref(true)
 const loaded = ref(false)
@@ -227,6 +241,8 @@ onMounted(async () => {
     return
   }
   ready.value = true
+  void refreshPhone()
+  phoneTimer = window.setInterval(refreshPhone, 60000)
   try {
     const uiPrefs = await api.getUiPrefs()
     applyFont(uiPrefs.font_size || 'lg', false)
@@ -744,6 +760,9 @@ async function handleSavePayee(name: string) {
           <div class="topbar-sub">{{ pageMeta[1] }}</div>
         </div>
         <div class="topbar-actions">
+          <button v-if="currentPage === 'home'" class="btn btn-soft" @click="phoneOpen = true">
+            <AppIcon name="message" />{{ phoneLabel }}
+          </button>
           <button v-if="!simple" type="button" class="btn btn-soft" @click="openBackupModal">
             <AppIcon name="cloud" />备份与恢复
           </button>
@@ -817,6 +836,7 @@ async function handleSavePayee(name: string) {
     </div>
 
     <!-- 弹窗与抽屉 -->
+    <PhoneSettings :open="phoneOpen" @close="phoneOpen = false; refreshPhone()" @changed="refreshPhone" />
     <CollectModal
       :simple="simple"
       :open="Boolean(collectBill)"

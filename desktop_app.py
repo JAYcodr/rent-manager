@@ -69,12 +69,17 @@ def _show_startup_error(title: str, message: str) -> None:
 
 
 def _start_notifier_thread() -> None:
-    """在后台线程执行一次开机提醒检查（未启用邮件通知时直接跳过，不阻塞 UI）。"""
+    """仅在桌面程序运行期间检查，首次延迟 10 秒，之后每 5 分钟检查。"""
     def _worker() -> None:
-        try:
-            notifier.run_scheduled_check(force=False)
-        except Exception:
-            pass
+        import time
+        time.sleep(10)
+        while True:
+            try:
+                notifier.run_scheduled_check()
+            except Exception:
+                # 不让一次磁盘或数据库异常终止余下的定时检查。
+                pass
+            time.sleep(300)
 
     t = threading.Thread(target=_worker, name="rentmgr-notifier", daemon=True)
     t.start()

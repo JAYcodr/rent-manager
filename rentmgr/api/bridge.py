@@ -263,6 +263,51 @@ class RentManagerApi:
     def attach_window(self, window: Any) -> None:
         self._window = window
 
+    @_api_action
+    def phone_status(self):
+        import notifier
+        config, state = notifier.load_config(), notifier.load_state()
+        state.pop("reminded", None)
+        return dict(enabled=config["enabled"], send_time=config["send_time"], **state)
+
+    @_api_action
+    def phone_settings(self):
+        import notifier
+        config = notifier.load_config()
+        config["has_code"] = bool(config.pop("auth_code"))
+        state = notifier.load_state()
+        state.pop("reminded", None)
+        return dict(config=config, state=state,
+                    preview=notifier.build_warning_html(notifier.sample_data(), sample=True))
+
+    @_api_action
+    def phone_action(self, action, payload):
+        import notifier
+        if action == "send":
+            ok, message = notifier.run_scheduled_check(force=True)
+            if not ok:
+                raise ValueError(message)
+            return message
+        if action not in ("save", "test"):
+            raise ValueError("未知通知操作")
+        saved = notifier.load_config()
+        # 不向网页回传已存授权码，也不允许页面改写 SMTP 服务器。
+        keys = ("enabled", "sender_email", "receiver_email", "send_time",
+                "pay_days", "contract_days", "skip_if_empty")
+        config = {**saved, **{key: payload[key] for key in keys if key in payload}}
+        if payload.get("auth_code") or config["sender_email"] != saved["sender_email"]:
+            config["auth_code"] = payload.get("auth_code", "")
+        if not config["send_time"]:
+            raise ValueError("请选择每天的提醒时间")
+        for key in ("pay_days", "contract_days"):
+            if type(config[key]) is not int or not 0 <= config[key] <= 3650:
+                raise ValueError("提前天数请填写 0 到 3650 的整数")
+        config = notifier.validate_config(config, action == "test" or config["enabled"])
+        if action == "test":
+            return notifier.send_test_notification(config)
+        notifier.save_config(config)
+        return "已保存，每天 " + config["send_time"] + " 检查，有需要才提醒" if config["enabled"] else "已保存，自动提醒已关闭"
+
     # ── 1. 首页与全局状态 ──────────────────────────────────────
     @_api_action
     def get_dashboard(self, month: str | None = None) -> dict[str, Any]:

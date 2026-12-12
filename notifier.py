@@ -22,6 +22,9 @@ import sys
 import threading
 from email.header import Header
 from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from html import escape
+from decimal import Decimal
 from email.utils import formataddr, formatdate, make_msgid
 from typing import Any, Mapping
 
@@ -87,7 +90,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auth_code": "",
     "receiver_email": "",
     "send_time": "09:00",
-    "pay_days": 7,
+    "pay_days": 0,
     "contract_days": 30,
     "skip_if_empty": True,
 }
@@ -101,6 +104,8 @@ DEFAULT_STATE: dict[str, str] = {
 _SEND_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _STATE_LOCK = threading.Lock()
+# SMTP 已接受但状态落盘失败时，在本次运行中优先补写状态，避免每五分钟重发。
+_UNSAVED: dict[str, dict[str, Any]] = {}
 
 
 class NotificationError(RuntimeError):
@@ -142,13 +147,13 @@ def normalize_config(config: Mapping[str, Any] | None) -> dict[str, Any]:
     result["smtp_port"] = _as_int(
         source.get("smtp_port"), int(DEFAULT_CONFIG["smtp_port"])
     )
-    result["sender_email"] = str(source.get("sender_email") or "").strip()
+    result["sender_email"] = str(source.get("sender_email") or source.get("smtp_user") or "").strip()
     # QQ 邮箱授权码是 16 位连续字符；从网页复制时常夹带空格或换行，统一去掉。
     result["auth_code"] = "".join(
-        str(source.get("auth_code") or "").split()
+        str(source.get("auth_code") or source.get("smtp_password") or "").split()
     )
     result["receiver_email"] = str(
-        source.get("receiver_email") or ""
+        source.get("receiver_email") or source.get("to_email") or ""
     ).strip()
     result["send_time"] = str(
         source.get("send_time") or DEFAULT_CONFIG["send_time"]
@@ -211,16 +216,25 @@ def load_config() -> dict[str, Any]:
     return normalize_config(raw)
 
 
+def _history(state):
+    entries = state.get("reminded", {})
+    if not isinstance(entries, dict):
+        return {}
+    return {key: value for key, value in entries.items()
+            if isinstance(key, str) and isinstance(value, str)}
+
+
 def save_state(state: Mapping[str, Any]) -> str:
     normalized = dict(DEFAULT_STATE)
     for key in DEFAULT_STATE:
         normalized[key] = str(state.get(key) or "")
+    normalized["reminded"] = _history(state)
     target = _state_path()
     _atomic_write_json(target, normalized)
     return target
 
 
-def load_state() -> dict[str, str]:
+def load_state() -> dict[str, Any]:
     """读取运行状态；文件缺失或损坏时返回空状态。"""
     try:
         with open(_state_path(), "r", encoding="utf-8") as handle:
@@ -234,6 +248,7 @@ def load_state() -> dict[str, str]:
     result = dict(DEFAULT_STATE)
     for key in DEFAULT_STATE:
         result[key] = str(raw.get(key) or "")
+    result["reminded"] = _history(raw)
     return result
 
 
@@ -338,6 +353,82 @@ def _overdue_days_text(value: Any) -> str:
     return f"已逾期 {days} 天"
 
 
+def _remaining(row):
+    if row.get("outstanding_amount") is not None:
+        return row["outstanding_amount"]
+    from rentmgr.services.payments import bill_outstanding
+    return bill_outstanding(row)
+
+
+def _daily_data(config):
+    warnings = db.get_startup_warnings(pay_days=config["pay_days"], contract_days=config["contract_days"])
+    # 已开单（包括延期到提醒窗口之外的账单）不再重复提示出账。
+    warnings["upcoming_pay_rooms"] = db.split_home_warnings(warnings)["issue_rooms"]
+    return warnings
+
+
+def sample_data():
+    today = dt.date.today()
+    def day(n):
+        return (today + dt.timedelta(days=n)).isoformat()
+    return dict(today=day(0),
+        overdue_bills=[dict(room_no="301", tenant_name="陈女士", due_date=day(-3),
+                            days_overdue=3, total_amount=1500, paid_amount=600)],
+        due_soon_bills=[dict(room_no="502", tenant_name="王先生", due_date=day(0),
+                             days_left=0, total_amount=1800)],
+        upcoming_pay_rooms=[dict(room_no="203", tenant_name="李女士", next_pay_date=day(3),
+                                 days_left=3, monthly_rent=1600)],
+        expiring_contracts=[dict(room_no="406", tenant_name="周先生", end_date=day(12),
+                                 days_left=12, monthly_rent=2100)])
+
+
+def build_warning_html(data, *, sample=False):
+    """单列、内联样式，无脚本、远程图片或外部字体。"""
+    overdue = data.get("overdue_bills") or []
+    soon = data.get("due_soon_bills") or []
+    bills = [*overdue, *soon]
+    total = sum((Decimal(str(_remaining(row))) for row in bills), Decimal(0))
+    today = str(data.get("today") or dt.date.today())
+    heading = "虚构示例" if sample else "租房管家"
+    parts = [f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="margin:0;background:#fff;color:#162f30;font:18px/1.45 'Microsoft YaHei',sans-serif">
+<div style="max-width:530px;margin:auto;padding:16px;overflow-wrap:anywhere">
+<div style="color:#145c51;font-size:16px;font-weight:bold">{heading}　{escape(today)}</div>
+<h1 style="font-size:26px;margin:8px 0">收租清单</h1>
+<b style="font-size:24px">本次待收合计　{_money_text(total)}</b>"""]
+    groups = [
+        ("已逾期", overdue, "due_date", "#a8331a"),
+        ("近期收", soon, "due_date", "#136151"),
+        ("待算租", data.get("upcoming_pay_rooms"), "next_pay_date", "#195481"),
+        ("合同到期", data.get("expiring_contracts"), "end_date", "#704314"),
+    ]
+    if not any(rows for _, rows, *_ in groups):
+        parts.append("<p>今天没有需要处理的事。</p>")
+    for title, rows, field, color in groups:
+        for row in rows or []:
+            room = escape(_name_text(row.get("room_no")))
+            tenant = escape(_name_text(row.get("tenant_name")))
+            when = _date_text(row.get(field))
+            label = title
+            if field == "due_date" and when == today:
+                label = "今天收"
+            elif field == "end_date" and when != "—" and when < today:
+                label = "合同已过期"
+            try:
+                date = dt.date.fromisoformat(when)
+                day = date.strftime("%m月%d日" if when[:4] == today[:4] else "%Y年%m月%d日")
+            except ValueError:
+                day = "日期待核对"
+            amount = ("还差 " + _money_text(_remaining(row)) if field == "due_date"
+                      else "月租 " + _money_text(row.get("monthly_rent")))
+            parts.append(f"""<div style="border-top:1px solid #b5ccc8;margin-top:12px;padding-top:10px"><b style="color:{color}">{label}</b>　{room} 室 · {tenant}<br><span style="color:#455f5d">{day}</span>　<b>{amount}</b></div>""")
+    if sample:
+        parts.append('<p style="font-size:16px">仅供比较排版，无需收款。</p>')
+    parts.append("</div></body></html>")
+    return "".join(parts)
+
+
 def build_warning_message(
     warnings: Mapping[str, Any] | None,
 ) -> tuple[str, str, int]:
@@ -362,7 +453,7 @@ def build_warning_message(
         sections[0][1].append(
             f"{index}. {_room_text(row)} · 应交日期 "
             f"{_date_text(row.get('due_date'))} · 金额 "
-            f"{_money_text(row.get('total_amount'))} · "
+            f"{_money_text(_remaining(row))} · "
             f"{_overdue_days_text(row.get('days_overdue'))}"
         )
     for offset, row in enumerate(due_soon, start=1):
@@ -370,7 +461,7 @@ def build_warning_message(
         sections[0][1].append(
             f"{index}. {_room_text(row)} · 应交日期 "
             f"{_date_text(row.get('due_date'))} · 金额 "
-            f"{_money_text(row.get('total_amount'))} · "
+            f"{_money_text(_remaining(row))} · "
             f"{_upcoming_days_text(row.get('days_left'))}"
         )
 
@@ -428,11 +519,17 @@ def _recipient_email(config: Mapping[str, Any]) -> str:
 
 
 def _build_email_message(
-    config: Mapping[str, Any], subject: str, body: str
+    config: Mapping[str, Any], subject: str, body: str, *, html_body: str = ""
 ) -> tuple[Any, str, str]:
     sender = str(config.get("sender_email") or "").strip()
     receiver = _recipient_email(config)
-    message = MIMEText(body, "plain", "utf-8")
+    plain = MIMEText(body, "plain", "utf-8")
+    if html_body:
+        message = MIMEMultipart("alternative")
+        message.attach(plain)
+        message.attach(MIMEText(html_body, "html", "utf-8"))
+    else:
+        message = plain
     message["From"] = formataddr(
         (str(Header("租房管家", "utf-8")), sender)
     )
@@ -446,9 +543,9 @@ def _build_email_message(
 
 
 def send_email_notification(
-    config: Mapping[str, Any], subject: str, body: str
+    config: Mapping[str, Any], subject: str, body: str, *, html_body: str = ""
 ) -> None:
-    """通过 QQ 邮箱 SMTP_SSL 发送纯文本邮件。
+    """通过 QQ 邮箱 SMTP_SSL 发送邮件（保留纯文本兼容版本）。
 
     失败时统一抛出 NotificationError，异常信息为可操作的中文提示。
     """
@@ -456,7 +553,7 @@ def send_email_notification(
     sender = str(normalized["sender_email"])
     receiver = _recipient_email(normalized)
     message, _sender, _receiver = _build_email_message(
-        normalized, subject, body
+        normalized, subject, body, html_body=html_body
     )
     host = str(normalized["smtp_host"])
     port = int(normalized["smtp_port"])
@@ -537,22 +634,13 @@ def send_email_notification(
 def send_test_notification(config: Mapping[str, Any]) -> str:
     """发送一封测试邮件；成功返回给用户看的中文提示。"""
     normalized = validate_config(config, require_credentials=True)
-    try:
-        warnings = db.get_startup_warnings(
-            pay_days=int(normalized["pay_days"]),
-            contract_days=int(normalized["contract_days"]),
-        )
-    except Exception as exc:
-        raise NotificationError(f"读取待办数据失败：{exc}") from exc
-    subject, body, _count = build_warning_message(warnings)
-    subject = f"【测试】{subject}"
-    body = (
-        "这是一封来自租房管家的测试通知，说明 QQ 邮箱 SMTP 配置可用。\n\n"
-        + body
-    )
-    send_email_notification(normalized, subject, body)
+    warnings = sample_data()
+    _, body, _ = build_warning_message(warnings)
+    send_email_notification(normalized, "【测试】租房管家 · 以下是虚构示例",
+                            "仅供测试，以下均为虚构数据。\n" + body,
+                            html_body=build_warning_html(warnings, sample=True))
     receiver = _recipient_email(normalized)
-    return f"测试邮件已发送至 {receiver}。请到微信的“QQ邮箱提醒”查看。"
+    return f"测试邮件已发送至 {receiver}。请查看收件箱和微信提醒。"
 
 
 def _parse_send_minutes(send_time: str) -> int:
@@ -572,6 +660,37 @@ def _record_failure(state: dict[str, str], message: str) -> None:
     state["last_result"] = f"失败：{message}"
 
 
+# 账单从即将到期变为逾期时仍是同一条；改应收日、续约则开始新周期。
+_REMINDER_TYPES = (
+    ("overdue_bills", "bill", "due_date"),
+    ("due_soon_bills", "bill", "due_date"),
+    ("upcoming_pay_rooms", "room", "next_pay_date"),
+    ("expiring_contracts", "contract", "end_date"),
+)
+
+
+def _select_reminders(data, history, today, force=False):
+    """只选本次该发的事项。候选发送记录仅在 SMTP 成功后提交。"""
+    selected = dict(data)
+    active, pending = {}, {}
+    for group, kind, field in _REMINDER_TYPES:
+        selected[group] = []
+        for row in data.get(group) or []:
+            due = dt.date.fromisoformat(row[field])
+            key = f"{kind}:{row['id']}:{due.isoformat()}"
+            try:
+                last = dt.date.fromisoformat(history.get(key, ""))
+            except ValueError:
+                last = None
+            if last:
+                active[key] = last.isoformat()
+            # 到期前只预告一次；到期后从实际发送日算七个自然日，离线不补历史轮次。
+            if force or not last or (today >= due and (last < due or (today - last).days >= 7)):
+                selected[group].append(row)
+                pending[key] = today.isoformat()
+    return selected, active, pending
+
+
 def run_scheduled_check(force: bool = False) -> tuple[bool, str]:
     """执行一次通知检查并视情况发送邮件。
 
@@ -586,6 +705,13 @@ def run_scheduled_check(force: bool = False) -> tuple[bool, str]:
     """
     with _STATE_LOCK:
         config = load_config()
+        path = _state_path()
+        if path in _UNSAVED:
+            try:
+                save_state(_UNSAVED[path])
+            except OSError:
+                return False, "上次邮件已发，发送记录仍无法保存，暂停重复推送。"
+            del _UNSAVED[path]
         state = load_state()
         if not bool(config.get("enabled")):
             return True, "自动通知未开启，已跳过。"
@@ -617,10 +743,7 @@ def run_scheduled_check(force: bool = False) -> tuple[bool, str]:
             return False, str(exc)
 
         try:
-            warnings = db.get_startup_warnings(
-                pay_days=int(normalized["pay_days"]),
-                contract_days=int(normalized["contract_days"]),
-            )
+            warnings = _daily_data(normalized)
         except Exception as exc:
             message = f"读取待办数据失败：{exc}"
             _record_failure(state, message)
@@ -630,18 +753,27 @@ def run_scheduled_check(force: bool = False) -> tuple[bool, str]:
                 pass
             return False, message
 
+        warnings, active, pending = _select_reminders(
+            warnings, _history(state), now.date(), force)
         subject, body, total_count = build_warning_message(warnings)
-        if total_count == 0 and bool(normalized.get("skip_if_empty")):
+        # 间隔期内即使用户允许空日报，也不能把暂缓提醒误报为“无待办”。
+        if total_count == 0 and (active or normalized["skip_if_empty"]):
+            reason = "还没到下次提醒日" if active else "无待办"
+            if (state.get("last_attempt_time", "").startswith(today)
+                    and state.get("last_result") == reason + "，跳过发送"
+                    and _history(state) == active):
+                return True, reason + "，已跳过发送。"
+            state["reminded"] = active
             state["last_attempt_time"] = now.strftime("%Y-%m-%d %H:%M:%S")
-            state["last_result"] = "无待办，跳过发送"
+            state["last_result"] = reason + "，跳过发送"
             try:
                 save_state(state)
             except OSError as exc:
                 return False, f"状态文件写入失败：{exc}"
-            return True, "今天暂无待办，已跳过发送。"
+            return True, "还没到下次提醒日，已跳过发送。" if active else "今天暂无待办，已跳过发送。"
 
         try:
-            send_email_notification(normalized, subject, body)
+            send_email_notification(normalized, subject, body, html_body=build_warning_html(warnings))
         except Exception as exc:
             _record_failure(state, str(exc))
             try:
@@ -650,17 +782,15 @@ def run_scheduled_check(force: bool = False) -> tuple[bool, str]:
                 pass
             return False, str(exc)
 
+        state["reminded"] = {**active, **pending}
         state["last_sent_date"] = today
         state["last_attempt_time"] = now.strftime("%Y-%m-%d %H:%M:%S")
         state["last_result"] = f"成功发送（{total_count} 项）"
         try:
             save_state(state)
         except OSError as exc:
-            return (
-                False,
-                f"邮件已发送，但状态文件写入失败：{exc}。"
-                "下次检查可能会重复发送，请检查程序目录写权限。",
-            )
+            _UNSAVED[path] = state
+            return False, f"邮件已发送，发送记录保存失败，下次检查会重试保存：{exc}"
         return True, f"已发送手机通知，共 {total_count} 项待办。"
 
 
