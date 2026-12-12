@@ -97,6 +97,31 @@ dist\租房管家_文件夹版\租房管家.exe
 
 发布时要带上整个文件夹，不能只复制 exe。
 
+新桌面端（pywebview + Vue）用 `build_desktop_exe.bat` 打包，产物在
+`dist\租房管家_桌面版\`。
+
+## Windows 安装包（Release）
+
+每次推送 `v*` 标签，GitHub Actions 会在 Windows runner 上构建并上传一个
+**可直接双击安装的 EXE**，放在 Release 页面：
+
+```text
+租房管家_安装包_<版本>_x64.exe
+```
+
+安装包由 PyInstaller + Inno Setup 生成，包含：
+
+- 选择安装目录、开始菜单、桌面快捷方式（默认勾选）、卸载程序；
+- Python 运行时、Vue 前端资源、pywebview 依赖全部内置；
+- WebView2 运行时使用**离线 standalone 安装器**一并打包，只有系统缺失时才静默安装，
+  安装和运行都不需要联网（QQ 邮箱通知是可选功能，开启时才需要网络）；
+- 数据保存在 `文档\租房管家数据`，卸载不会删除数据。
+
+安装包没有购买代码签名证书，SmartScreen 提示时选择「更多信息 → 仍要运行」。
+本地手动构建安装包需要 Windows + Inno Setup 6.5+，并把 WebView2 standalone
+放到 `installer\vendor\`，然后执行 `ISCC.exe installer\rentmgr.iss`；
+CI 的 `release.yml` 会自动完成这些步骤。
+
 ## 说明文档
 
 - 家人使用、数据位置、备份恢复、收款退租、手机通知：见 [docs/使用说明.txt](docs/使用说明.txt)

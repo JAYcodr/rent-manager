@@ -131,6 +131,26 @@ class Review20261212Regressions(unittest.TestCase):
         with self.assertRaises(ValueError):
             db.preview_checkout(room_id, "2026-06-15")
 
+    # ── 安装版前置：通知配置、状态、界面偏好必须写数据目录（程序目录只读） ──
+    def test_settings_files_written_to_data_dir(self) -> None:
+        import notifier
+        from rentmgr.services import ui_prefs
+
+        old_config, old_state = notifier.CONFIG_PATH, notifier.STATE_PATH
+        notifier.CONFIG_PATH = None
+        notifier.STATE_PATH = None
+        try:
+            config_path = notifier.save_config({"enabled": False})
+            state_path = notifier.save_state({})
+            ui_prefs.save_ui_prefs({"font_size": "lg"})
+        finally:
+            notifier.CONFIG_PATH, notifier.STATE_PATH = old_config, old_state
+        self.assertTrue(config_path.startswith(self._tmp.name), config_path)
+        self.assertTrue(state_path.startswith(self._tmp.name), state_path)
+        self.assertTrue(
+            os.path.exists(os.path.join(self._tmp.name, "ui_prefs.json"))
+        )
+
     # ── P0-7：固定杂费每张账单只收一次，手工出账与批量口径一致 ──
     def test_p0_7_fixed_fee_charged_once_per_bill(self) -> None:
         room_a = db.add_room(

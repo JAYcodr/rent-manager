@@ -11,6 +11,7 @@ import os
 import platform
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -92,7 +93,47 @@ def _resolve_frontend_target() -> tuple[str, bool]:
     return str(dist_index), True
 
 
+def _write_selftest_log(message: str) -> None:
+    """窗口版 exe 没有控制台，自检结果写到临时文件供 CI 读取。"""
+    try:
+        path = os.path.join(tempfile.gettempdir(), "rentmgr_selftest.log")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(message + "\n")
+    except OSError:
+        pass
+
+
+def _run_selftest() -> int:
+    """打包后的冒烟自检：临时库 + 前端资源 + pywebview 平台模块，不打开窗口。"""
+    old_db_path = db.DB_PATH
+    tmp_dir = tempfile.mkdtemp(prefix="rentmgr_selftest_")
+    try:
+        db.DB_PATH = os.path.join(tmp_dir, "rent.db")
+        db.init_db()
+        if sys.platform == "win32":
+            # 显式导入 Windows 后端，验证 PyInstaller 是否带上了 pythonnet/WebView2 DLL。
+            import webview.platforms.edgechromium  # noqa: F401
+        url, use_http_server = _resolve_frontend_target()
+        api = RentManagerApi()
+        result = api.get_dashboard()
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error") or "get_dashboard failed"))
+        kpis = result["data"]["kpis"]
+        _write_selftest_log(
+            "OK frontend=%s http_server=%s rooms=%s"
+            % (url, use_http_server, kpis.get("total_rooms"))
+        )
+        return 0
+    except Exception as exc:  # 打包缺模块/缺前端资源都走这里
+        _write_selftest_log("FAILED %s: %s" % (type(exc).__name__, exc))
+        return 1
+    finally:
+        db.DB_PATH = old_db_path
+
+
 def main() -> int:
+    if "--selftest" in sys.argv:
+        return _run_selftest()
     # P3-5：先抢占单实例锁，再执行数据目录迁移，避免双开首启并发迁移触发冲突。
     instance_lock: db.InstanceLock | None = None
     try:
