@@ -2370,7 +2370,7 @@ class BillingPage(ttk.Frame):
                 "房源不存在", "该房源可能已被删除。", parent=self
             )
             return
-        db.remember_pay_advance(int(bill["id"]), existing_next)
+        db.remember_pay_advance(int(bill["id"]), existing_next, new_next)
         self._set_status(
             f"账单已收齐，下次交租日已顺延为 {new_next}。如顺延错了，可点「撤销顺延」。",
             "success",
@@ -2493,16 +2493,19 @@ class BillingPage(ttk.Frame):
         if room is None or int(bill.get("pay_advanced") or 0) != 1:
             return False
         previous = str(bill.get("pay_advance_from") or "").strip()
-        due_text = str(bill.get("due_date") or "").strip()
-        base_text = due_text or previous
-        if not base_text:
-            return False
-        try:
-            advanced = add_months(
-                dt.date.fromisoformat(base_text), db.pay_cycle_months(room)
-            ).isoformat()
-        except (ValueError, OverflowError):
-            return False
+        stored_advanced = str(bill.get("pay_advance_to") or "").strip()
+        if stored_advanced:
+            advanced = stored_advanced
+        else:
+            # 升级前已顺延、还没撤销的账单没有记下顺延结果，仍按当时的月付规则重算。
+            due_text = str(bill.get("due_date") or "").strip()
+            base_text = due_text or previous
+            if not base_text:
+                return False
+            try:
+                advanced = add_one_month(dt.date.fromisoformat(base_text)).isoformat()
+            except (ValueError, OverflowError):
+                return False
         current = str(room.get("next_pay_date") or "").strip()
         if current != advanced:
             return False

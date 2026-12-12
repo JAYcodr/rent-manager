@@ -61,7 +61,7 @@ def _norm_bill_values(fields: Mapping[str, Any]) -> dict[str, Any]:
             "extra_fee_note",
         ):
             values[field] = _clean_text(value)
-        elif field == "pay_advance_from":
+        elif field in ("pay_advance_from", "pay_advance_to"):
             values[field] = _norm_date(value, field)
         elif field == "pay_advanced":
             values[field] = 1 if str(value).strip() not in ("", "0", "False", "false") else 0
@@ -144,6 +144,7 @@ def add_bill(
             "payment_method": "",
             "pay_advanced": 0,
             "pay_advance_from": "",
+            "pay_advance_to": "",
             "extra_fee_note": extra_fee_note,
         }
     )
@@ -411,6 +412,8 @@ def update_bill(bill_id: int, **fields: Any) -> bool:
                     changes["pay_advanced"] = 0
                 if "pay_advance_from" not in changes:
                     changes["pay_advance_from"] = ""
+                if "pay_advance_to" not in changes:
+                    changes["pay_advance_to"] = ""
             elif (
                 changes["status"] == BILL_STATUS_PAID
                 and "paid_amount" not in changes

@@ -91,6 +91,7 @@ _BILL_COLUMNS = (
     "payment_method",
     "pay_advanced",
     "pay_advance_from",
+    "pay_advance_to",
     "extra_fee_note",
 )
 
@@ -218,6 +219,7 @@ CREATE TABLE IF NOT EXISTS bills (
     payment_method  TEXT   NOT NULL DEFAULT '',
     pay_advanced    INTEGER NOT NULL DEFAULT 0,
     pay_advance_from TEXT  NOT NULL DEFAULT '',
+    pay_advance_to  TEXT   NOT NULL DEFAULT '',
     extra_fee_note  TEXT   NOT NULL DEFAULT '',
     FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
 );
@@ -781,10 +783,16 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     )
 
     # V10：付款周期月数。旧房源默认 1（月付），不改金额。
+    # 顺延后的交租日单独记下，撤销时不按后来改过的付款周期重算。
     _ensure_columns(
         conn,
         "rooms",
         (("pay_cycle", "INTEGER NOT NULL DEFAULT 1"),),
+    )
+    _ensure_columns(
+        conn,
+        "bills",
+        (("pay_advance_to", "TEXT NOT NULL DEFAULT ''"),),
     )
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")

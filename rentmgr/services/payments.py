@@ -148,18 +148,21 @@ def mark_bill_unpaid(bill_id: int) -> bool:
     return update_bill(bill_id, status=BILL_STATUS_UNPAID, paid_date="")
 
 
-def remember_pay_advance(bill_id: int, previous_next_pay_date: str) -> None:
-    """记下这次收齐时顺延前的下次交租日，供撤销顺延。"""
+def remember_pay_advance(
+    bill_id: int, previous_next_pay_date: str, advanced_next_pay_date: str
+) -> None:
+    """记下这次顺延前和顺延后的下次交租日，供撤销顺延。"""
     bill_id = _norm_id(bill_id, "bill_id")
     previous = _norm_date(previous_next_pay_date, "pay_advance_from")
+    advanced = _norm_date(advanced_next_pay_date, "pay_advance_to")
     with get_connection() as conn:
         conn.execute(
             """
             UPDATE bills
-            SET pay_advanced = 1, pay_advance_from = ?
+            SET pay_advanced = 1, pay_advance_from = ?, pay_advance_to = ?
             WHERE id = ?
             """,
-            (previous, bill_id),
+            (previous, advanced, bill_id),
         )
 
 
@@ -167,6 +170,10 @@ def clear_pay_advance(bill_id: int) -> None:
     bill_id = _norm_id(bill_id, "bill_id")
     with get_connection() as conn:
         conn.execute(
-            "UPDATE bills SET pay_advanced = 0, pay_advance_from = '' WHERE id = ?",
+            """
+            UPDATE bills
+            SET pay_advanced = 0, pay_advance_from = '', pay_advance_to = ''
+            WHERE id = ?
+            """,
             (bill_id,),
         )

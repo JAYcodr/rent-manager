@@ -24,6 +24,8 @@ class PayCycleTests(unittest.TestCase):
     def test_month_end_advance_and_quarter_period_rent(self) -> None:
         self.assertEqual(add_one_month(dt.date(2026, 1, 31)), dt.date(2026, 2, 28))
         self.assertEqual(add_months(dt.date(2026, 1, 15), 3), dt.date(2026, 4, 15))
+        self.assertEqual(add_months(dt.date(2026, 1, 31), 3), dt.date(2026, 4, 30))
+        self.assertEqual(add_months(dt.date(2026, 12, 31), 12), dt.date(2027, 12, 31))
         start, end = db.default_rent_period_for_pay_day("2026-04", 30, 3)
         self.assertEqual(start, "2026-04-30")
         monthly = db.calculate_period_rent(1800, start, end)
@@ -58,7 +60,7 @@ class PayCycleTests(unittest.TestCase):
         self.assertEqual(float(bill["rent_amount"]), float(rent["rent_amount"]))
         renewed = db.renew_room(room_id, 12)
         after = db.get_room(room_id)
-        self.assertEqual(renewed["end_date"], add_months(dt.date(2026, 12, 31), 12).isoformat())
+        self.assertEqual(renewed["end_date"], "2027-12-31")
         self.assertEqual(float(after["monthly_rent"]), 2000)
         self.assertEqual(float(after["deposit"]), 2000)
         self.assertEqual(after["next_pay_date"], "2026-04-30")
@@ -237,9 +239,12 @@ class PayCycleGuiTests(unittest.TestCase):
                 add_months(dt.date(2026, 4, 30), 3).isoformat(),
             )
             billing.bill_tree.selection_set(str(bill_id))
+            db.update_room(room_id, pay_cycle=1)
+            billing.bill_tree.selection_set(str(bill_id))
             billing.undo_pay_advance()
             room = db.get_room(room_id)
             self.assertEqual(room["next_pay_date"], "2026-04-30")
+            self.assertEqual(db.get_bill(bill_id)["pay_advance_to"], "")
             other_id = db.add_bill(
                 room_id=room_id,
                 bill_month="2026-08",
