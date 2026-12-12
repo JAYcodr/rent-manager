@@ -37,6 +37,7 @@ def create_bill_with_optional_reading(
     rent_calc_note: str = "",
     save_meter_reading: bool = False,
     meter_notes: str = "抄表出账",
+    meter_replacement: dict | None = None,
 ) -> tuple[int | None, int]:
     """同一事务写入可选抄表记录与账单，返回 (reading_id, bill_id)。
 
@@ -55,6 +56,7 @@ def create_bill_with_optional_reading(
                 raise ValueError(
                     f"抄表日期不能是未来日期：{record_date}（今天 {today}）"
                 )
+            replacement = meter_replacement or {}
             reading_id = add_meter_reading(
                 room_id,
                 record_date,
@@ -63,6 +65,15 @@ def create_bill_with_optional_reading(
                 meter_notes,
                 hot_water_reading=current_hot_water_reading,
                 conn=conn,
+                water_replaced=bool(replacement.get("water_replaced")),
+                water_old_final=replacement.get("water_old_final"),
+                water_new_start=replacement.get("water_new_start"),
+                electric_replaced=bool(replacement.get("electric_replaced")),
+                electric_old_final=replacement.get("electric_old_final"),
+                electric_new_start=replacement.get("electric_new_start"),
+                hot_water_replaced=bool(replacement.get("hot_water_replaced")),
+                hot_water_old_final=replacement.get("hot_water_old_final"),
+                hot_water_new_start=replacement.get("hot_water_new_start"),
             )
             resolved_reading_date = record_date
             # 崩溃演练：抄表已写入事务、账单尚未写入；强杀后应整单回滚。

@@ -291,7 +291,7 @@ class BillingSafetyTests(unittest.TestCase):
         backups = [
             name
             for name in os.listdir(self._tmpdir.name)
-            if "pre-v5-from-v2" in name and ".bak" in name
+            if f"pre-v{db._SCHEMA_VERSION}-from-v2" in name and ".bak" in name
         ]
         self.assertTrue(backups, "升级前应生成 .bak 备份文件")
 
@@ -506,7 +506,7 @@ class BillingSafetyTests(unittest.TestCase):
         finally:
             check.close()
 
-        self.assertEqual(version_after, 5)
+        self.assertEqual(version_after, db._SCHEMA_VERSION)
         self.assertEqual(version_after, db._SCHEMA_VERSION)
         self.assertIn("idx_bills_month", index_names)
         self.assertAlmostEqual(after_total, 1902.0, places=2)
@@ -516,9 +516,9 @@ class BillingSafetyTests(unittest.TestCase):
         backups = [
             name
             for name in os.listdir(self._tmpdir.name)
-            if "pre-v5-from-v4" in name and ".bak" in name
+            if f"pre-v{db._SCHEMA_VERSION}-from-v4" in name and ".bak" in name
         ]
-        self.assertTrue(backups, "V4→V5 升级前应生成 .bak 备份文件")
+        self.assertTrue(backups, "升级到当前版本前应生成 .bak 备份文件")
 
     def test_decimal_money_rounding_half_up(self) -> None:
         """舍入规则：ROUND_HALF_UP 到分（不是银行家舍入）。"""

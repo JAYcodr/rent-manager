@@ -21,7 +21,7 @@ def get_overdue_bills(
     """筛出已逾期且未收的账单，附带 room_no/tenant_name/phone 与逾期天数。"""
     today_date = _coerce_today(today)
     sql = """
-        SELECT b.*, r.room_no, r.tenant_name, r.phone
+        SELECT b.*, r.room_no, r.tenant_name AS room_tenant_name, r.phone
         FROM bills AS b
         JOIN rooms AS r ON r.id = b.room_id
         WHERE b.status = ?
@@ -36,6 +36,8 @@ def get_overdue_bills(
         with get_connection() as owned:
             rows = _fetch_all(owned, sql, params)
     for row in rows:
+        if not str(row.get("tenant_name") or "").strip():
+            row["tenant_name"] = row.get("room_tenant_name") or ""
         row["days_overdue"] = (
             today_date - dt.date.fromisoformat(row["due_date"])
         ).days
@@ -57,7 +59,7 @@ def get_due_soon_bills(
     today_date = _coerce_today(today)
     end_date = today_date + dt.timedelta(days=days)
     sql = """
-        SELECT b.*, r.room_no, r.tenant_name, r.phone
+        SELECT b.*, r.room_no, r.tenant_name AS room_tenant_name, r.phone
         FROM bills AS b
         JOIN rooms AS r ON r.id = b.room_id
         WHERE b.status = ?
@@ -77,6 +79,8 @@ def get_due_soon_bills(
         with get_connection() as owned:
             rows = _fetch_all(owned, sql, params)
     for row in rows:
+        if not str(row.get("tenant_name") or "").strip():
+            row["tenant_name"] = row.get("room_tenant_name") or ""
         row["days_left"] = (
             dt.date.fromisoformat(row["due_date"]) - today_date
         ).days

@@ -38,6 +38,7 @@ def _raise_if_meter_regression(
     electric_reading: float | None,
     hot_water_reading: float | None,
     exclude_id: int | None = None,
+    replaced_columns: set[str] | None = None,
 ) -> None:
     """拒绝会破坏「读数单调不减」的写入，避免污染最新底数导致下期多收水电。
 
@@ -72,7 +73,12 @@ def _raise_if_meter_regression(
             """,
             (room_id, self_id if exclude_id is not None else -1, record_date, record_date, self_id),
         )
-        if previous is not None and float(previous["reading"]) - float(value) > 1e-9:
+        skip_previous = replaced_columns is not None and column in replaced_columns
+        if (
+            not skip_previous
+            and previous is not None
+            and float(previous["reading"]) - float(value) > 1e-9
+        ):
             raise ValueError(
                 f"{label}读数 {value:g} 不能小于上期底数 "
                 f"{float(previous['reading']):g}"
@@ -114,8 +120,53 @@ def _insert_meter_reading(
     electric_reading: float | None,
     hot_water_reading: float | None,
     notes: str,
+    replacement: dict[str, Any] | None = None,
 ) -> int:
     _require_room(conn, room_id)
+    replacement = replacement or {}
+    previous_map = {
+        "water": water_reading,
+        "electric": electric_reading,
+        "hot_water": hot_water_reading,
+    }
+    for prefix, column in (
+        ("water", "water_reading"),
+        ("electric", "electric_reading"),
+        ("hot_water", "hot_water_reading"),
+    ):
+        if not replacement.get(f"{prefix}_replaced"):
+            continue
+        previous = _fetch_one(
+            conn,
+            f"""
+            SELECT {column} AS reading
+            FROM meter_readings
+            WHERE room_id = ? AND {column} IS NOT NULL
+              AND (record_date < ? OR (record_date = ? AND id < ?))
+            ORDER BY record_date DESC, id DESC
+            LIMIT 1
+            """,
+            (room_id, record_date, record_date, 2**63 - 1),
+        )
+        old_final = replacement.get(f"{prefix}_old_final")
+        if (
+            previous is not None
+            and old_final is not None
+            and float(previous["reading"]) - float(old_final) > 1e-9
+        ):
+            raise ValueError(
+                f"旧表最后读数 {float(old_final):g} 不能小于上期底数 "
+                f"{float(previous['reading']):g}"
+            )
+    replaced_columns = {
+        column
+        for column, flag in (
+            ("water_reading", replacement.get("water_replaced")),
+            ("electric_reading", replacement.get("electric_replaced")),
+            ("hot_water_reading", replacement.get("hot_water_replaced")),
+        )
+        if flag
+    }
     _raise_if_meter_regression(
         conn,
         room_id=room_id,
@@ -124,13 +175,17 @@ def _insert_meter_reading(
         electric_reading=electric_reading,
         hot_water_reading=hot_water_reading,
         exclude_id=None,
+        replaced_columns=replaced_columns,
     )
     cursor = conn.execute(
         """
         INSERT INTO meter_readings
             (room_id, record_date, water_reading, electric_reading,
-             hot_water_reading, notes)
-        VALUES (?, ?, ?, ?, ?, ?)
+             hot_water_reading, notes,
+             water_replaced, water_old_final, water_new_start,
+             electric_replaced, electric_old_final, electric_new_start,
+             hot_water_replaced, hot_water_old_final, hot_water_new_start)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             room_id,
@@ -139,6 +194,15 @@ def _insert_meter_reading(
             electric_reading,
             hot_water_reading,
             notes,
+            1 if replacement.get("water_replaced") else 0,
+            replacement.get("water_old_final"),
+            replacement.get("water_new_start"),
+            1 if replacement.get("electric_replaced") else 0,
+            replacement.get("electric_old_final"),
+            replacement.get("electric_new_start"),
+            1 if replacement.get("hot_water_replaced") else 0,
+            replacement.get("hot_water_old_final"),
+            replacement.get("hot_water_new_start"),
         ),
     )
     return int(cursor.lastrowid)
@@ -153,6 +217,15 @@ def add_meter_reading(
     hot_water_reading: float | None = None,
     *,
     conn: sqlite3.Connection | None = None,
+    water_replaced: bool = False,
+    water_old_final: float | None = None,
+    water_new_start: float | None = None,
+    electric_replaced: bool = False,
+    electric_old_final: float | None = None,
+    electric_new_start: float | None = None,
+    hot_water_replaced: bool = False,
+    hot_water_old_final: float | None = None,
+    hot_water_new_start: float | None = None,
 ) -> int:
     """新增一条抄表记录，返回新记录 id。
 
@@ -182,6 +255,20 @@ def add_meter_reading(
     ):
         raise ValueError("冷水、电、热水表读数至少需要填写一项")
     notes = _clean_text(notes)
+    replacement = _normalize_replacement(
+        water_reading=water_reading,
+        electric_reading=electric_reading,
+        hot_water_reading=hot_water_reading,
+        water_replaced=water_replaced,
+        water_old_final=water_old_final,
+        water_new_start=water_new_start,
+        electric_replaced=electric_replaced,
+        electric_old_final=electric_old_final,
+        electric_new_start=electric_new_start,
+        hot_water_replaced=hot_water_replaced,
+        hot_water_old_final=hot_water_old_final,
+        hot_water_new_start=hot_water_new_start,
+    )
     if conn is not None:
         return _insert_meter_reading(
             conn,
@@ -191,6 +278,7 @@ def add_meter_reading(
             electric_reading,
             hot_water_reading,
             notes,
+            replacement,
         )
     with get_connection() as owned:
         return _insert_meter_reading(
@@ -201,7 +289,42 @@ def add_meter_reading(
             electric_reading,
             hot_water_reading,
             notes,
+            replacement,
         )
+
+
+def _normalize_replacement(**fields: Any) -> dict[str, Any]:
+    """换表时旧表终值、新表初值必须齐全，且本次读数不能小于新表初值。"""
+    result: dict[str, Any] = {}
+    specs = (
+        ("water", "冷水表", fields["water_reading"]),
+        ("electric", "电表", fields["electric_reading"]),
+        ("hot_water", "热水表", fields["hot_water_reading"]),
+    )
+    for prefix, label, current in specs:
+        replaced = bool(fields[f"{prefix}_replaced"])
+        result[f"{prefix}_replaced"] = replaced
+        if not replaced:
+            result[f"{prefix}_old_final"] = None
+            result[f"{prefix}_new_start"] = None
+            continue
+        if current is None:
+            raise ValueError(f"{label}换表后必须填写本次读数")
+        old_final = _norm_optional_money(
+            fields[f"{prefix}_old_final"], f"{prefix}_old_final"
+        )
+        new_start = _norm_optional_money(
+            fields[f"{prefix}_new_start"], f"{prefix}_new_start"
+        )
+        if old_final is None or new_start is None:
+            raise ValueError(f"{label}换表要填写旧表最后读数和新表起始读数")
+        if float(current) + 1e-9 < float(new_start):
+            raise ValueError(
+                f"{label}本次读数不能小于新表起始读数 {float(new_start):g}"
+            )
+        result[f"{prefix}_old_final"] = old_final
+        result[f"{prefix}_new_start"] = new_start
+    return result
 
 
 def get_meter_reading(reading_id: int) -> dict | None:
@@ -395,6 +518,15 @@ def update_meter_reading(reading_id: int, **fields: Any) -> bool:
             electric_reading=merged.get("electric_reading"),
             hot_water_reading=merged.get("hot_water_reading"),
             exclude_id=reading_id,
+            replaced_columns={
+                column
+                for column, flag in (
+                    ("water_reading", current.get("water_replaced")),
+                    ("electric_reading", current.get("electric_replaced")),
+                    ("hot_water_reading", current.get("hot_water_replaced")),
+                )
+                if flag
+            },
         )
         assignments = ", ".join(f"{column} = ?" for column in changes)
         cursor = conn.execute(

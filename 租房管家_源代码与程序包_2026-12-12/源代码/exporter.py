@@ -337,7 +337,11 @@ def _room_label(room: Mapping[str, Any]) -> str:
     return room_no if room_no.endswith("室") else f"{room_no}室"
 
 
-def _tenant_label(room: Mapping[str, Any]) -> str:
+def _tenant_label(room: Mapping[str, Any], bill: Mapping[str, Any] | None = None) -> str:
+    if bill is not None:
+        snapshot = str(bill.get("tenant_name") or "").strip()
+        if snapshot:
+            return snapshot
     return str(room.get("tenant_name") or "").strip() or "未填租客"
 
 
@@ -529,7 +533,7 @@ def _make_event(
 def _bill_event(bill: Mapping[str, Any], room: Mapping[str, Any]) -> dict[str, Any]:
     due = _parse_date(bill.get("due_date"), "账单应交日期")
     room_label = _room_label(room)
-    tenant = _tenant_label(room)
+    tenant = _tenant_label(room, bill)
     amount = _amount_for_title(bill.get("total_amount"))
     summary = f"收租提醒：{room_label}（{tenant}）应交{amount}元"
     status = str(bill.get("status") or "")
@@ -802,7 +806,7 @@ def export_bill_print_html(
     folder = _ensure_export_dir(export_dir)
     payee = str(payee_name or "").strip()
     room_label = _room_label(room)
-    tenant = _tenant_label(room)
+    tenant = _tenant_label(room, bill)
     bill_month = str(bill.get("bill_month") or "").strip()
     print_date = dt.date.today().isoformat()
 

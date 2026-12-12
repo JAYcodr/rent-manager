@@ -83,6 +83,21 @@ class BillingPage(ttk.Frame):
         self._bill_filter_status = "全部"
         self._generated_bill_id: int | None = None
         self._live_after_id: str | None = None
+        self.replace_vars = {
+            "water": tk.BooleanVar(value=False),
+            "hot": tk.BooleanVar(value=False),
+            "electric": tk.BooleanVar(value=False),
+        }
+        self.replace_old_vars = {
+            "water": tk.StringVar(),
+            "hot": tk.StringVar(),
+            "electric": tk.StringVar(),
+        }
+        self.replace_new_vars = {
+            "water": tk.StringVar(),
+            "hot": tk.StringVar(),
+            "electric": tk.StringVar(),
+        }
         self.status_var = tk.StringVar(value="正在加载...")
         self.bill_footer_var = tk.StringVar(value="当前显示 0 条")
         self.result_meta_var = tk.StringVar(value="租金周期：—")
@@ -236,8 +251,33 @@ class BillingPage(ttk.Frame):
             self.entry_widgets[entry_key] = entry
             self.input_entries.append(entry)
 
+        replace_row = tk.Frame(form, bg=CARD)
+        replace_row.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        for key, title in (("water", "冷水"), ("hot", "热水"), ("electric", "电表")):
+            box = tk.Frame(replace_row, bg=CARD)
+            box.pack(side="left", padx=(0, 12))
+            tk.Checkbutton(
+                box,
+                text=f"{title}这次换表了",
+                variable=self.replace_vars[key],
+                command=self._schedule_live_calc,
+                bg=CARD,
+                fg=TEXT,
+                activebackground=CARD,
+                font=self.app.font_small,
+            ).pack(anchor="w")
+            tk.Label(box, text="旧表最后读数", bg=CARD, fg=MUTED, font=self.app.font_small).pack(anchor="w")
+            old_entry = ttk.Entry(box, textvariable=self.replace_old_vars[key], width=12)
+            old_entry.pack(anchor="w")
+            old_entry.bind("<KeyRelease>", self._on_form_edited)
+            tk.Label(box, text="新表起始读数", bg=CARD, fg=MUTED, font=self.app.font_small).pack(anchor="w")
+            new_entry = ttk.Entry(box, textvariable=self.replace_new_vars[key], width=12)
+            new_entry.pack(anchor="w")
+            new_entry.bind("<KeyRelease>", self._on_form_edited)
+            self.input_entries.extend((old_entry, new_entry))
+
         date_row = tk.Frame(form, bg=CARD)
-        date_row.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        date_row.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         for column in range(5):
             date_row.grid_columnconfigure(column, weight=1, uniform="billing_dates")
         self.entry_widgets["extra"] = self._make_input_field(
@@ -276,7 +316,7 @@ class BillingPage(ttk.Frame):
             fg=MUTED,
             font=self.app.font_small,
             anchor="w",
-        ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         # 汇总预览与出账按钮
         bottom = tk.Frame(upper_inner, bg=CARD)
@@ -761,6 +801,7 @@ class BillingPage(ttk.Frame):
             self.water_var.set("")
             self.electric_var.set("")
             self.hot_water_var.set("")
+            self._clear_replacement_inputs()
             self.extra_fee_var.set("0")
             # 换房源时重置同步标记，并锁定本房源交租日号。
             self._last_synced_bill_month = None
@@ -982,6 +1023,7 @@ class BillingPage(ttk.Frame):
         self.water_var.set("")
         self.electric_var.set("")
         self.hot_water_var.set("")
+        self._clear_replacement_inputs()
         self.extra_fee_var.set("0")
         self.rent_start_var.set("")
         self.rent_end_var.set("")
@@ -1078,6 +1120,26 @@ class BillingPage(ttk.Frame):
         self.status_label.configure(fg=colors.get(kind, MUTED))
 
     # -- 计算与出账 ---------------------------------------------------------
+
+    def _meter_replacement_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        mapping = (("water", "water"), ("hot", "hot_water"), ("electric", "electric"))
+        for ui_key, prefix in mapping:
+            replaced = bool(self.replace_vars[ui_key].get())
+            payload[f"{prefix}_replaced"] = replaced
+            if replaced:
+                payload[f"{prefix}_old_final"] = self.replace_old_vars[ui_key].get().strip()
+                payload[f"{prefix}_new_start"] = self.replace_new_vars[ui_key].get().strip()
+            else:
+                payload[f"{prefix}_old_final"] = None
+                payload[f"{prefix}_new_start"] = None
+        return payload
+
+    def _clear_replacement_inputs(self) -> None:
+        for key in ("water", "hot", "electric"):
+            self.replace_vars[key].set(False)
+            self.replace_old_vars[key].set("")
+            self.replace_new_vars[key].set("")
 
     def _parse_reading(self, variable: tk.StringVar, label: str) -> float:
         raw = variable.get().strip()
@@ -1229,6 +1291,7 @@ class BillingPage(ttk.Frame):
             current: float | None,
             unit: str,
             price: float,
+            replace_key: str,
         ) -> tuple[float | None, float | None, float, float]:
             if previous is None:
                 if current is None:
@@ -1240,10 +1303,40 @@ class BillingPage(ttk.Frame):
                     f"{label}已有上期底数 {qty_text(previous)}，本次必须填写。"
                 )
                 return previous, None, 0.0, 0.0
+            replaced = bool(self.replace_vars[replace_key].get())
+            if replaced:
+                try:
+                    old_final = self._parse_reading(
+                        self.replace_old_vars[replace_key], f"{short_label}旧表最后读数"
+                    )
+                    new_start = self._parse_reading(
+                        self.replace_new_vars[replace_key], f"{short_label}新表起始读数"
+                    )
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    return previous, current, 0.0, 0.0
+                if old_final < previous:
+                    errors.append(
+                        f"{short_label}旧表最后读数不能小于上期底数 {qty_text(previous)}。"
+                    )
+                    return previous, current, 0.0, 0.0
+                if current < new_start:
+                    errors.append(
+                        f"{short_label}本次读数不能小于新表起始读数 {qty_text(new_start)}。"
+                    )
+                    return previous, current, 0.0, 0.0
+                usage = db.money_float(
+                    (db.to_decimal(old_final, label) - db.to_decimal(previous, label))
+                    + (db.to_decimal(current, label) - db.to_decimal(new_start, label)),
+                    f"{label}用量",
+                )
+                fee = db.calc_utility_fee(usage, price)
+                return previous, current, usage, fee
             if current < previous:
                 errors.append(
                     f"{label} {qty_text(current)} 不能小于"
                     f"上期底数 {qty_text(previous)}。"
+                    "如果换了表，请勾选“这次换表了”。"
                 )
                 return previous, current, 0.0, 0.0
             # 用量与费用均走 Decimal：用量先量化到分位精度，再 × 单价四舍五入到分。
@@ -1267,6 +1360,7 @@ class BillingPage(ttk.Frame):
             current_water,
             "吨",
             water_price,
+            "water",
         )
         (
             previous_hot_snapshot,
@@ -1280,6 +1374,7 @@ class BillingPage(ttk.Frame):
             current_hot,
             "吨",
             hot_water_price,
+            "hot",
         )
         (
             previous_electric_snapshot,
@@ -1293,10 +1388,30 @@ class BillingPage(ttk.Frame):
             current_electric,
             "度",
             electric_price,
+            "electric",
         )
 
         if errors:
             raise ReadingValidationError("\n".join(errors))
+
+        usage_warnings: list[str] = []
+        previous_bill = None
+        try:
+            prior = db.list_bills(room_id=room_id, limit=1)
+            previous_bill = prior[0] if prior else None
+        except Exception:
+            previous_bill = None
+        if previous_bill is not None:
+            for label, key, usage in (
+                ("冷水", "water_usage", water_usage),
+                ("热水", "hot_water_usage", hot_water_usage),
+                ("电", "electric_usage", electric_usage),
+            ):
+                old_usage = float(previous_bill.get(key) or 0)
+                if old_usage >= 1 and usage >= old_usage * 3:
+                    usage_warnings.append(
+                        f"{label}用量 {qty_text(usage)} 达到上期 {qty_text(old_usage)} 的 3 倍，请核对。"
+                    )
 
         try:
             rent_data = db.calculate_period_rent(
@@ -1394,6 +1509,8 @@ class BillingPage(ttk.Frame):
             "first_base_items": first_base_items,
             "first_base_notice": first_base_notice,
             "first_base_saved_notice": first_base_saved_notice,
+            "usage_warnings": usage_warnings,
+            "meter_replacement": self._meter_replacement_payload(),
         }
 
     def _apply_preview(self, data: dict[str, Any]) -> None:
@@ -1426,6 +1543,9 @@ class BillingPage(ttk.Frame):
         )
         self._preview_shown = True
         notice = str(data.get("first_base_notice") or "").strip()
+        warnings = data.get("usage_warnings") or []
+        if warnings:
+            notice = f"{notice} {' '.join(warnings)}".strip()
         if not data.get("has_any_current"):
             no_reading_note = (
                 "本次未填写任何读数，水/电/热水费均按 0 计，"
@@ -1474,27 +1594,6 @@ class BillingPage(ttk.Frame):
         room = data["room"]
         room_id = int(room["id"])
         bill_month = data["bill_month"]
-        existing = None
-        try:
-            existing = db.get_bill_by_month(room_id, bill_month)
-        except Exception as exc:
-            messagebox.showerror(
-                "读取账单失败",
-                f"检查该月账单时出错：\n{exc}",
-                parent=self,
-            )
-            return
-        if existing is not None:
-            message = (
-                f"房号 {room['room_no']} 的 "
-                f"{chinese_month_text(bill_month)}账单已存在"
-                f"（合计 {money_text(existing.get('total_amount'))}），"
-                "不能重复生成。"
-            )
-            self._set_status(message, "warning")
-            messagebox.showwarning("无法生成账单", message, parent=self)
-            return
-
         self._apply_preview(data)
         self._saving = True
         self._sync_calc_buttons()
@@ -1537,6 +1636,7 @@ class BillingPage(ttk.Frame):
                 rent_calc_note=data["rent_calc_note"],
                 save_meter_reading=has_any_current,
                 meter_notes=meter_notes,
+                meter_replacement=data.get("meter_replacement"),
             )
         except Exception as exc:
             self._saving = False
@@ -1560,6 +1660,7 @@ class BillingPage(ttk.Frame):
         self.water_var.set("")
         self.electric_var.set("")
         self.hot_water_var.set("")
+        self._clear_replacement_inputs()
         self.extra_fee_var.set("0")
         self._reset_preview()
         try:
@@ -1859,7 +1960,10 @@ class BillingPage(ttk.Frame):
 
     def _build_wechat_text(self, bill: dict, room: dict) -> str:
         month_cn = chinese_month_text(bill.get("bill_month"))
-        tenant = (room.get("tenant_name") or "").strip()
+        tenant = (
+            str(bill.get("tenant_name") or "").strip()
+            or str(room.get("tenant_name") or "").strip()
+        )
         lines = [
             "【房租账单】",
             f"房号：{room.get('room_no')}    月份：{month_cn}",

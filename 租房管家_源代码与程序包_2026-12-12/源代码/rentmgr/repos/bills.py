@@ -50,7 +50,7 @@ def _norm_bill_values(fields: Mapping[str, Any]) -> dict[str, Any]:
                 values[field] = _norm_money(value, field)
         elif field == "total_amount":
             values[field] = _norm_money(value, field)
-        elif field == "rent_calc_note":
+        elif field in ("rent_calc_note", "tenant_name"):
             values[field] = _clean_text(value)
         else:  # 各金额与用量字段
             values[field] = _norm_money(value, field)
@@ -82,6 +82,7 @@ def add_bill(
     rent_start_date: str = "",
     rent_end_date: str = "",
     rent_calc_note: str = "",
+    tenant_name: str | None = None,
     *,
     conn: sqlite3.Connection | None = None,
 ) -> int:
@@ -121,6 +122,7 @@ def add_bill(
             "rent_start_date": rent_start_date,
             "rent_end_date": rent_end_date,
             "rent_calc_note": rent_calc_note,
+            "tenant_name": "" if tenant_name is None else tenant_name,
         }
     )
     if total_amount is None:
@@ -150,19 +152,28 @@ def add_bill(
     insert_columns = ("room_id",) + _BILL_COLUMNS
     columns = ", ".join(insert_columns)
     placeholders = ", ".join("?" for _ in insert_columns)
-    params = (
-        room_id,
-        *(values[column] for column in _BILL_COLUMNS),
-    )
+    def _insert_params() -> tuple[Any, ...]:
+        return (
+            room_id,
+            *(values[column] for column in _BILL_COLUMNS),
+        )
 
     def _do_insert(active_conn: sqlite3.Connection) -> int:
         _require_room(active_conn, room_id)
-        duplicated = active_conn.execute(
-            "SELECT 1 FROM bills WHERE room_id = ? AND bill_month = ?",
-            (room_id, bill_month),
-        ).fetchone()
-        if duplicated is not None:
-            raise ValueError(f"房间已存在 {bill_month} 的账单")
+        if not values["tenant_name"]:
+            room_row = active_conn.execute(
+                "SELECT tenant_name FROM rooms WHERE id = ?", (room_id,)
+            ).fetchone()
+            values["tenant_name"] = str(
+                (room_row["tenant_name"] if room_row is not None else "") or ""
+            )
+        _raise_if_same_month_conflict(
+            active_conn,
+            room_id=room_id,
+            bill_month=bill_month,
+            rent_start=values["rent_start_date"],
+            rent_end=values["rent_end_date"],
+        )
         if values["rent_start_date"] and values["rent_end_date"]:
             _raise_if_rent_overlap(
                 active_conn,
@@ -172,7 +183,7 @@ def add_bill(
             )
         cursor = active_conn.execute(
             f"INSERT INTO bills ({columns}) VALUES ({placeholders})",
-            params,
+            _insert_params(),
         )
         return int(cursor.lastrowid)
 
@@ -180,6 +191,42 @@ def add_bill(
         return _do_insert(conn)
     with get_connection() as owned:
         return _do_insert(owned)
+
+
+def _raise_if_same_month_conflict(
+    conn: sqlite3.Connection,
+    *,
+    room_id: int,
+    bill_month: str,
+    rent_start: str,
+    rent_end: str,
+    exclude_bill_id: int | None = None,
+) -> None:
+    """同月可以有第二张账单，但必须两张都有租金周期且周期不重叠。
+
+    没有周期的旧账单无法判断是否重复收费，同月再出账仍拒绝。
+    """
+    rows = conn.execute(
+        """
+        SELECT id, rent_start_date, rent_end_date
+        FROM bills
+        WHERE room_id = ? AND bill_month = ?
+        """,
+        (room_id, bill_month),
+    ).fetchall()
+    for row in rows:
+        if exclude_bill_id is not None and int(row["id"]) == exclude_bill_id:
+            continue
+        old_start = str(row["rent_start_date"] or "")
+        old_end = str(row["rent_end_date"] or "")
+        if not rent_start or not rent_end or not old_start or not old_end:
+            raise ValueError(
+                f"房间已存在 {bill_month} 的账单，且无法确认租金周期不重叠"
+            )
+        if rent_start <= old_end and rent_end >= old_start:
+            raise ValueError(
+                f"房间 {bill_month} 已有账单的租金周期与本次重叠"
+            )
 
 
 def _raise_if_rent_overlap(
@@ -232,7 +279,12 @@ def get_bill_by_month(room_id: int, bill_month: str) -> dict | None:
     with get_connection() as conn:
         return _fetch_one(
             conn,
-            "SELECT * FROM bills WHERE room_id = ? AND bill_month = ?",
+            """
+            SELECT * FROM bills
+            WHERE room_id = ? AND bill_month = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
             (room_id, bill_month),
         )
 
@@ -245,7 +297,7 @@ def list_bills(
 ) -> list[dict]:
     """列出账单（附带 room_no、tenant_name），按月份从新到旧排序。"""
     sql = """
-        SELECT b.*, r.room_no, r.tenant_name
+        SELECT b.*, r.room_no, r.tenant_name AS room_tenant_name
         FROM bills AS b
         JOIN rooms AS r ON r.id = b.room_id
     """
@@ -268,7 +320,11 @@ def list_bills(
         sql += " LIMIT ?"
         params.append(limit)
     with get_connection() as conn:
-        return _fetch_all(conn, sql, tuple(params))
+        rows = _fetch_all(conn, sql, tuple(params))
+    for row in rows:
+        if not str(row.get("tenant_name") or "").strip():
+            row["tenant_name"] = row.get("room_tenant_name") or ""
+    return rows
 
 
 def update_bill(bill_id: int, **fields: Any) -> bool:
@@ -322,7 +378,16 @@ def update_bill(bill_id: int, **fields: Any) -> bool:
             if (
                 "rent_start_date" in changes
                 or "rent_end_date" in changes
+                or "bill_month" in changes
             ):
+                _raise_if_same_month_conflict(
+                    conn,
+                    room_id=int(current["room_id"]),
+                    bill_month=str(merged.get("bill_month") or ""),
+                    rent_start=rent_start,
+                    rent_end=rent_end,
+                    exclude_bill_id=bill_id,
+                )
                 _raise_if_rent_overlap(
                     conn,
                     room_id=int(current["room_id"]),

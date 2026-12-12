@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -83,6 +83,7 @@ _BILL_COLUMNS = (
     "rent_start_date",
     "rent_end_date",
     "rent_calc_note",
+    "tenant_name",
 )
 
 _BILL_READING_COLUMNS = (
@@ -110,6 +111,19 @@ _ROOM_V3_COLUMNS = (
 
 _METER_V3_COLUMNS = (
     ("hot_water_reading", "REAL"),
+)
+
+# V6 换表：旧表终值、新表初值。普通抄表这些列为空，读数仍按单调规则。
+_METER_V6_COLUMNS = (
+    ("water_replaced", "INTEGER NOT NULL DEFAULT 0"),
+    ("water_old_final", "REAL"),
+    ("water_new_start", "REAL"),
+    ("electric_replaced", "INTEGER NOT NULL DEFAULT 0"),
+    ("electric_old_final", "REAL"),
+    ("electric_new_start", "REAL"),
+    ("hot_water_replaced", "INTEGER NOT NULL DEFAULT 0"),
+    ("hot_water_old_final", "REAL"),
+    ("hot_water_new_start", "REAL"),
 )
 
 _BILL_V3_COLUMNS = (
@@ -188,8 +202,8 @@ CREATE TABLE IF NOT EXISTS bills (
     rent_start_date TEXT   NOT NULL DEFAULT '',
     rent_end_date   TEXT   NOT NULL DEFAULT '',
     rent_calc_note  TEXT   NOT NULL DEFAULT '',
-    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE,
-    UNIQUE (room_id, bill_month)
+    tenant_name     TEXT   NOT NULL DEFAULT '',
+    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_rooms_status_pay
@@ -202,6 +216,8 @@ CREATE INDEX IF NOT EXISTS idx_bills_status_due
     ON bills (status, due_date);
 CREATE INDEX IF NOT EXISTS idx_bills_month
     ON bills (bill_month DESC);
+CREATE INDEX IF NOT EXISTS idx_bills_room_month
+    ON bills (room_id, bill_month);
 """
 
 
@@ -385,6 +401,111 @@ def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
     return backup_path
 
 
+def _recover_interrupted_bill_rebuild(conn: sqlite3.Connection) -> None:
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )
+    }
+    has_main = "bills" in tables
+    has_temp = "_bills_v6" in tables
+    if has_main and has_temp:
+        conn.execute("DROP TABLE IF EXISTS _bills_v6")
+    elif (not has_main) and has_temp:
+        conn.execute("ALTER TABLE _bills_v6 RENAME TO bills")
+
+
+def _bills_needs_v6_rebuild(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bills'"
+    ).fetchone()
+    if row is None:
+        return False
+    sql = str(row[0] or "")
+    columns = {
+        item["name"] for item in conn.execute("PRAGMA table_info(bills)")
+    }
+    if "tenant_name" not in columns:
+        return True
+    return "UNIQUE" in sql.upper()
+
+
+def _rebuild_bills_v6(conn: sqlite3.Connection) -> None:
+    """V6：账单写入当时租客名，并去掉同房同月只能一张的限制。金额原样拷贝。"""
+    conn.execute("DROP TABLE IF EXISTS _bills_v6")
+    conn.execute(
+        """
+        CREATE TABLE _bills_v6 (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_id        INTEGER NOT NULL,
+            bill_month     TEXT    NOT NULL,
+            rent_amount    REAL    NOT NULL DEFAULT 0,
+            water_usage    REAL    NOT NULL DEFAULT 0,
+            water_fee      REAL    NOT NULL DEFAULT 0,
+            electric_usage REAL    NOT NULL DEFAULT 0,
+            electric_fee   REAL    NOT NULL DEFAULT 0,
+            hot_water_usage REAL   NOT NULL DEFAULT 0,
+            hot_water_fee  REAL    NOT NULL DEFAULT 0,
+            other_fee      REAL    NOT NULL DEFAULT 0,
+            total_amount   REAL    NOT NULL DEFAULT 0,
+            due_date       TEXT    NOT NULL DEFAULT '',
+            status         TEXT    NOT NULL DEFAULT '未收'
+                                   CHECK (status IN ('未收', '已收')),
+            paid_date      TEXT    NOT NULL DEFAULT '',
+            reading_date   TEXT    NOT NULL DEFAULT '',
+            prev_water_reading     REAL,
+            prev_electric_reading  REAL,
+            current_water_reading  REAL,
+            current_electric_reading REAL,
+            prev_hot_water_reading REAL,
+            current_hot_water_reading REAL,
+            rent_start_date TEXT   NOT NULL DEFAULT '',
+            rent_end_date   TEXT   NOT NULL DEFAULT '',
+            rent_calc_note  TEXT   NOT NULL DEFAULT '',
+            tenant_name     TEXT   NOT NULL DEFAULT '',
+            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO _bills_v6 (
+            id, room_id, bill_month, rent_amount, water_usage, water_fee,
+            electric_usage, electric_fee, hot_water_usage, hot_water_fee,
+            other_fee, total_amount, due_date, status, paid_date, reading_date,
+            prev_water_reading, prev_electric_reading, current_water_reading,
+            current_electric_reading, prev_hot_water_reading,
+            current_hot_water_reading, rent_start_date, rent_end_date,
+            rent_calc_note, tenant_name
+        )
+        SELECT b.id, b.room_id, b.bill_month, b.rent_amount, b.water_usage,
+               b.water_fee, b.electric_usage, b.electric_fee, b.hot_water_usage,
+               b.hot_water_fee, b.other_fee, b.total_amount, b.due_date,
+               b.status, b.paid_date, b.reading_date, b.prev_water_reading,
+               b.prev_electric_reading, b.current_water_reading,
+               b.current_electric_reading, b.prev_hot_water_reading,
+               b.current_hot_water_reading, b.rent_start_date, b.rent_end_date,
+               b.rent_calc_note, COALESCE(r.tenant_name, '')
+        FROM bills AS b
+        LEFT JOIN rooms AS r ON r.id = b.room_id
+        """
+    )
+    _crash_point("before_bill_rebuild_swap")
+    conn.execute("DROP TABLE bills")
+    _crash_point("after_bill_rebuild_drop")
+    conn.execute("ALTER TABLE _bills_v6 RENAME TO bills")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bills_status_due ON bills (status, due_date)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bills_month ON bills (bill_month DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bills_room_month ON bills (room_id, bill_month)"
+    )
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
     """按需创建/升级数据库结构；用 PRAGMA user_version 记录结构版本。"""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -396,6 +517,7 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         return
 
     _recover_interrupted_meter_rebuild(conn)
+    _recover_interrupted_bill_rebuild(conn)
     _crash_point("before_schema_upgrade")
 
     conn.executescript(_SCHEMA_SQL)
@@ -410,6 +532,11 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     # 兼容 V3：三项抄表读数改为可 NULL，重建表并保留历史与索引。
     if _meter_readings_needs_nullable_rebuild(conn):
         _rebuild_meter_readings_nullable(conn)
+
+    # V6：补换表列；旧账单拷贝当时房源上的租客名，金额不动。
+    _ensure_columns(conn, "meter_readings", _METER_V6_COLUMNS)
+    if _bills_needs_v6_rebuild(conn):
+        _rebuild_bills_v6(conn)
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     conn.commit()
