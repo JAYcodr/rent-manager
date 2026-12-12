@@ -15,7 +15,8 @@ const emit = defineEmits<{
   exportBackup: []
   restoreBackup: [path?: string]
   savePayee: [name: string]
-  uploadImage: [kind: 'qr' | 'stamp']
+  openSignPad: []
+  uploadImage: [kind: 'stamp' | 'signature']
 }>()
 
 const localPayee = ref(props.payeeName)
@@ -60,8 +61,10 @@ watch(
     </div>
 
     <div class="drawer-actions">
-      <button type="button" class="btn" @click="emit('uploadImage', 'qr')">上传微信收款码图片</button>
-      <button type="button" class="btn" @click="emit('uploadImage', 'stamp')">上传自定义收款印章</button>
+      <button type="button" class="btn btn-soft" @click="emit('openSignPad')">
+        <AppIcon name="pen" />手写电子签名
+      </button>
+      <button type="button" class="btn" @click="emit('uploadImage', 'stamp')">上传个人印章图片</button>
     </div>
 
     <div v-if="backupInfo?.recent_backups.length">

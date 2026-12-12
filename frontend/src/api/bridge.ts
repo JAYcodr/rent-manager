@@ -130,7 +130,9 @@ export const api = {
     callApi<{ cancelled: boolean; path: string }>('restore_backup', backupPath ?? null),
   getReceiptPrefs: () => callApi<ReceiptPrefs>('get_receipt_prefs'),
   savePayeeName: (name: string) => callApi<string>('save_payee_name', name),
-  uploadReceiptImage: (kind: 'qr' | 'stamp', sourcePath?: string) =>
+  saveSignatureDataUri: (dataUri: string) =>
+    callApi<{ cleared: boolean; path: string }>('save_signature_data_uri', dataUri),
+  uploadReceiptImage: (kind: 'qr' | 'stamp' | 'signature', sourcePath?: string) =>
     callApi<{ cancelled: boolean; path: string }>('upload_receipt_image', kind, sourcePath ?? null),
   getUiPrefs: () => callApi<{ font_size: 'std' | 'lg' | 'xl' }>('get_ui_prefs'),
   saveUiPrefs: (prefs: { font_size: 'std' | 'lg' | 'xl' }) =>

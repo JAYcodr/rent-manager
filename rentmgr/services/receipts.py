@@ -12,6 +12,7 @@ _PREFS_NAME = "receipt_prefs.json"
 _IMAGE_LIMIT = 2 * 1024 * 1024
 _STAMP_NAMES = ("stamp.png", "stamp.jpg", "stamp.jpeg", "stamp.gif")
 _QR_NAMES = ("pay_qr.png", "pay_qr.jpg", "pay_qr.jpeg", "pay_qr.gif")
+_SIGNATURE_NAMES = ("signature.png", "signature.jpg", "signature.jpeg", "signature.gif")
 
 
 def receipt_home() -> str:
@@ -72,6 +73,10 @@ def qr_image_path() -> str:
     return _first_existing(_QR_NAMES)
 
 
+def signature_image_path() -> str:
+    return _first_existing(_SIGNATURE_NAMES)
+
+
 def _image_suffix(source: str) -> str:
     with open(source, "rb") as handle:
         head = handle.read(16)
@@ -85,8 +90,8 @@ def _image_suffix(source: str) -> str:
 
 
 def install_receipt_image(kind: str, source: str) -> str:
-    if kind not in ("stamp", "qr"):
-        raise ValueError("只能保存印章或收款码")
+    if kind not in ("stamp", "qr", "signature"):
+        raise ValueError("只能保存印章、电子签名或收款码")
     source = os.path.abspath(source)
     if not os.path.isfile(source):
         raise ValueError("找不到所选图片")
@@ -94,8 +99,12 @@ def install_receipt_image(kind: str, source: str) -> str:
     if size <= 0 or size > _IMAGE_LIMIT:
         raise ValueError("图片不能为空，且不能超过 2MB")
     suffix = _image_suffix(source)
-    prefix = "stamp" if kind == "stamp" else "pay_qr"
-    names = _STAMP_NAMES if kind == "stamp" else _QR_NAMES
+    if kind == "stamp":
+        prefix, names = "stamp", _STAMP_NAMES
+    elif kind == "signature":
+        prefix, names = "signature", _SIGNATURE_NAMES
+    else:
+        prefix, names = "pay_qr", _QR_NAMES
     home = receipt_home()
     for name in names:
         old = os.path.join(home, name)
@@ -104,6 +113,33 @@ def install_receipt_image(kind: str, source: str) -> str:
     dest = os.path.join(home, prefix + suffix)
     shutil.copyfile(source, dest)
     return dest
+
+
+def save_signature_png_bytes(raw: bytes) -> str:
+    """将前端手写板导出的 PNG 字节保存为电子签名图片。"""
+    if not raw or len(raw) > _IMAGE_LIMIT:
+        raise ValueError("签名图片不能为空，且不能超过 2MB")
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("电子签名仅支持 PNG 图片格式")
+    home = receipt_home()
+    for name in _SIGNATURE_NAMES:
+        old = os.path.join(home, name)
+        if os.path.isfile(old):
+            os.remove(old)
+    dest = os.path.join(home, "signature.png")
+    tmp = dest + ".tmp"
+    with open(tmp, "wb") as handle:
+        handle.write(raw)
+    os.replace(tmp, dest)
+    return dest
+
+
+def clear_signature_image() -> None:
+    home = receipt_home()
+    for name in _SIGNATURE_NAMES:
+        old = os.path.join(home, name)
+        if os.path.isfile(old):
+            os.remove(old)
 
 
 def save_qr_copy(dest: str) -> str:

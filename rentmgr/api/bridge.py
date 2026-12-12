@@ -59,10 +59,13 @@ from rentmgr.services.payments import (
     waive_bill_amount,
 )
 from rentmgr.services.receipts import (
+    clear_signature_image,
     install_receipt_image,
     load_receipt_prefs,
     qr_image_path,
     save_payee_name,
+    save_signature_png_bytes,
+    signature_image_path,
     stamp_image_path,
 )
 from rentmgr.services.renewal import renew_room
@@ -654,7 +657,13 @@ class RentManagerApi:
 
     @_api_action
     def export_bill_print(self, bill_id: int) -> dict[str, Any]:
-        path = exporter.export_bill_print_html(int(bill_id))
+        prefs = load_receipt_prefs()
+        payee = str(prefs.get("payee_name") or "").strip()
+        path = exporter.export_bill_print_html(
+            int(bill_id),
+            payee_name=payee,
+            include_qr=False,
+        )
         return {"path": path, "filename": os.path.basename(path)}
 
     @_api_action
@@ -901,15 +910,30 @@ class RentManagerApi:
         prefs = load_receipt_prefs()
         qr_path = qr_image_path()
         stamp_path = stamp_image_path()
+        sig_path = signature_image_path()
         return {
             "payee_name": prefs.get("payee_name") or "房东",
             "qr_data_uri": _image_file_to_data_uri(qr_path),
             "stamp_data_uri": _image_file_to_data_uri(stamp_path),
+            "signature_data_uri": _image_file_to_data_uri(sig_path),
         }
 
     @_api_action
     def save_payee_name(self, name: str) -> str:
         return save_payee_name(name)
+
+    @_api_action
+    def save_signature_data_uri(self, data_uri: str) -> dict[str, Any]:
+        text = str(data_uri or "").strip()
+        if not text:
+            clear_signature_image()
+            return {"cleared": True, "path": ""}
+        prefix = "data:image/png;base64,"
+        if not text.startswith(prefix):
+            raise ValueError("电子签名格式无效，请重新手写签名")
+        raw = base64.b64decode(text[len(prefix):], validate=True)
+        saved = save_signature_png_bytes(raw)
+        return {"cleared": False, "path": saved}
 
     @_api_action
     def upload_receipt_image(self, kind: str, source_path: str | None = None) -> dict[str, Any]:

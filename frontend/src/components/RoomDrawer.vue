@@ -15,6 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   openCollect: [bill: BillItem]
+  viewReceipt: [bill: BillItem]
   goBilling: [roomNo: string]
   openRenew: [room: RoomItem]
   openCheckout: [room: RoomItem]
@@ -129,10 +130,13 @@ const canDelete = computed(() => {
               {{ b.outstanding > 0 ? `尚欠 ${formatMoney(b.outstanding)}` : '已收齐' }}
             </div>
           </div>
-          <button v-if="b.outstanding > 0" type="button" class="btn btn-success" @click="emit('openCollect', b)">
-            收款
-          </button>
-          <span v-else class="pill pill-green">已收齐</span>
+          <div class="cell-actions">
+            <button type="button" class="btn btn-soft" @click="emit('viewReceipt', b)">收款单</button>
+            <button v-if="b.outstanding > 0" type="button" class="btn btn-success" @click="emit('openCollect', b)">
+              收款
+            </button>
+            <span v-else class="pill pill-green">已收齐</span>
+          </div>
         </div>
       </div>
     </template>

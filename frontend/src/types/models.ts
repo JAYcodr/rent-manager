@@ -60,6 +60,15 @@ export interface BillItem {
   payment_method: string
   overdue_days: number
   due_in_days: number | null
+  prev_water_reading?: number | null
+  current_water_reading?: number | null
+  prev_hot_water_reading?: number | null
+  current_hot_water_reading?: number | null
+  prev_electric_reading?: number | null
+  current_electric_reading?: number | null
+  rent_start_date?: string
+  rent_end_date?: string
+  extra_fee_note?: string
 }
 
 export interface DashboardData {
@@ -114,6 +123,7 @@ export interface ReceiptPrefs {
   payee_name: string
   qr_data_uri: string
   stamp_data_uri: string
+  signature_data_uri: string
 }
 
 export interface BackupInfo {

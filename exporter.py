@@ -418,6 +418,45 @@ def _load_qr_data_uri() -> str:
     return _image_data_uri(qr_image_path())
 
 
+def _load_signature_data_uri() -> str:
+    from rentmgr.services.receipts import signature_image_path
+
+    return _image_data_uri(signature_image_path())
+
+
+def _personal_seal_svg(name: str) -> str:
+    """生成传统朱红四字方章 SVG（如：张伟之印 / 房东之印）。"""
+    clean = "".join(ch for ch in (name or "").strip() if not ch.isspace())
+    if not clean:
+        clean = "房东"
+    if len(clean) == 1:
+        chars = [clean, "氏", "之", "印"]
+    elif len(clean) == 2:
+        chars = [clean[0], clean[1], "之", "印"]
+    elif len(clean) == 3:
+        chars = [clean[0], clean[1], clean[2], "印"]
+    else:
+        chars = list(clean[:4])
+    # 传统方章自右向左竖排：右上[0] 右下[1] 左上[2] 左下[3]
+    c0, c1, c2, c3 = (_html_text(c) for c in chars)
+    return (
+        '<svg viewBox="0 0 120 120" width="84" height="84" '
+        'style="display:block;transform:rotate(-6deg);opacity:.88" '
+        'role="img" aria-label="个人收款印章">'
+        '<rect x="6" y="6" width="108" height="108" rx="8" fill="none" '
+        'stroke="#B83828" stroke-width="5"/>'
+        '<rect x="13" y="13" width="94" height="94" rx="4" fill="none" '
+        'stroke="#B83828" stroke-width="1.6"/>'
+        '<g fill="#B83828" font-family="KaiTi, STKaiti, FangSong, serif" '
+        'font-weight="800" font-size="34" text-anchor="middle">'
+        f'<text x="82" y="50">{c0}</text>'
+        f'<text x="82" y="94">{c1}</text>'
+        f'<text x="38" y="50">{c2}</text>'
+        f'<text x="38" y="94">{c3}</text>'
+        "</g></svg>"
+    )
+
+
 def _reading_detail_html(
     previous: Any, current: Any, usage: Any, unit: str
 ) -> str:
@@ -808,6 +847,8 @@ def export_bill_print_html(
     bill_id: int,
     payee_name: str = "",
     export_dir: str | os.PathLike[str] | None = None,
+    *,
+    include_qr: bool = True,
 ) -> str:
     """生成适合 A4/A5 直接打印/另存 PDF 的中文房租收据 HTML。
 
@@ -927,7 +968,8 @@ def export_bill_print_html(
     )
 
     stamp_uri = _load_stamp_data_uri() if is_paid else ""
-    qr_uri = _load_qr_data_uri()
+    sig_uri = _load_signature_data_uri()
+    qr_uri = _load_qr_data_uri() if include_qr else ""
     if qr_uri:
         qr_html = (
             '<section class="pay-qr">'
@@ -943,13 +985,29 @@ def export_bill_print_html(
             f'<img class="stamp-img" src="{stamp_uri}" '
             'alt="收款人签章">'
         )
+    elif is_paid or not include_qr:
+        stamp_html = _personal_seal_svg(payee or "房东")
     else:
         stamp_html = (
             f'<span class="stamp-empty">'
-            f'{_html_text("请收款人签章" if is_paid else "待收款签章")}'
+            f'{_html_text("待收款签章")}'
             f"</span>"
         )
+    if sig_uri:
+        sig_html = (
+            f'<img src="{sig_uri}" alt="电子签名" '
+            'style="max-height:54px;max-width:160px;object-fit:contain;display:block;margin:6px auto 2px">'
+        )
+    else:
+        sig_html = (
+            '<div style="font-family:KaiTi,STKaiti,cursive,serif;font-size:26px;'
+            'font-weight:700;color:#1b2e31;letter-spacing:4px;padding:6px 0 2px">'
+            f'{_html_text(payee or "房东")}'
+            "</div>"
+        )
     payee_html = _html_text(payee or "________")
+    sig_date_text = paid_date if is_paid and paid_date != "未填写" else print_date
+    doc_title = "房租与水电收款单" if not include_qr else "房租及水电费用结算单"
     due_text = str(bill.get("due_date") or "").strip() or "未填写"
 
     document = f"""<!DOCTYPE html>
@@ -957,7 +1015,7 @@ def export_bill_print_html(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>房租及水电费用结算单 - {_html_text(room_label)} {_html_text(bill_month)}</title>
+  <title>{_html_text(doc_title)} - {_html_text(room_label)} {_html_text(bill_month)}</title>
   <style>{_PRINT_STYLE}</style>
 </head>
 <body>
@@ -968,7 +1026,7 @@ def export_bill_print_html(
 
   <main class="receipt">
     <header class="head">
-      <h1>房租及水电费用结算单</h1>
+      <h1>{_html_text(doc_title)}</h1>
       <div class="subhead">
         <span>房号：<strong>{_html_text(room_label)}</strong></span>
         <span>租客：<strong>{_html_text(tenant)}</strong></span>
@@ -1013,10 +1071,11 @@ def export_bill_print_html(
         <div class="pay-hint">{_html_text(pay_hint)}</div>
       </div>
       <div class="signature">
-        <div class="sig-title">收款人签章</div>
+        <div class="sig-title">收款人电子签名与个人章</div>
         <div class="payee">收款人：{payee_html}</div>
+        {sig_html}
         <div class="stamp-box">{stamp_html}</div>
-        <div class="sig-date">签章日期：________</div>
+        <div class="sig-date">签署日期：{_html_text(sig_date_text)}</div>
       </div>
     </section>
 

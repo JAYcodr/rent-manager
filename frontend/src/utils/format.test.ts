@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addMonthsIso, computeBillPreview, formatMoney, splitMoneyParts } from './format'
+import { addMonthsIso, amountToChineseUpper, computeBillPreview, formatMoney, splitMoneyParts } from './format'
 
 describe('format utilities', () => {
   it('formats money with two decimals', () => {
@@ -54,5 +54,11 @@ describe('format utilities', () => {
     })
     expect(swapped.elecUse).toBe(60)
     expect(swapped.elecFee).toBe(51)
+  })
+
+  it('converts amounts to Chinese uppercase RMB', () => {
+    expect(amountToChineseUpper(2624)).toBe('人民币贰仟陆佰贰拾肆元整')
+    expect(amountToChineseUpper(2684.5)).toBe('人民币贰仟陆佰捌拾肆元伍角')
+    expect(amountToChineseUpper(0)).toBe('人民币零元整')
   })
 })

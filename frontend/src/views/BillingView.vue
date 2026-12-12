@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { BillItem, ReceiptPrefs, RoomItem } from '../types/models'
-import { computeBillPreview, formatMoney } from '../utils/format'
+import { amountToChineseUpper, computeBillPreview, formatMoney } from '../utils/format'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ReceiptStamp from '../components/ReceiptStamp.vue'
@@ -19,6 +19,8 @@ const emit = defineEmits<{
   batchBilling: [month: string]
   monthChange: [month: string]
   openCollect: [bill: BillItem]
+  viewReceipt: [bill: BillItem]
+  openSignPad: []
   undoPayment: [billId: number]
   deleteBill: [bill: BillItem]
   printBill: [billId: number]
@@ -297,8 +299,8 @@ function submitBill(copyWechat: boolean) {
       <div v-if="currentRoom">
         <div class="receipt">
           <div class="receipt-head">
-            <div class="receipt-title">房租与水电费用通知单</div>
-            <div class="receipt-sub">{{ currentRoom.room_no }} 室 · {{ currentRoom.tenant_name }} · {{ billMonth }}</div>
+            <div class="receipt-title">房租与水电收款单</div>
+            <div class="receipt-sub">{{ currentRoom.room_no }} 室 · 租客 {{ currentRoom.tenant_name }} · {{ billMonth }}</div>
           </div>
 
           <div class="receipt-row">
@@ -306,44 +308,75 @@ function submitBill(copyWechat: boolean) {
             <span class="val">{{ formatMoney(rentTotal) }}</span>
           </div>
           <div class="receipt-row">
-            <span>固定杂费（物业 / 网络等）</span>
+            <span>
+              固定杂费
+              <small class="receipt-detail">（{{ currentRoom.fixed_fee_note || '物业 / 网络等' }}）</small>
+            </span>
             <span class="val">{{ formatMoney(fixedTotal) }}</span>
           </div>
           <div class="receipt-row">
-            <span>冷水费（{{ preview.coldUse }} 吨 × {{ currentRoom.water_price }}）</span>
+            <span>
+              冷水费
+              <small class="receipt-detail">
+                {{ currentRoom.cold_reading ?? 0 }} → {{ coldReading }}（用 {{ preview.coldUse }} 吨 × {{ currentRoom.water_price }}）
+              </small>
+            </span>
             <span class="val">{{ formatMoney(preview.coldFee) }}</span>
           </div>
           <div class="receipt-row">
-            <span>热水费（{{ preview.hotUse }} 吨 × {{ currentRoom.hot_water_price }}）</span>
+            <span>
+              热水费
+              <small class="receipt-detail">
+                {{ currentRoom.hot_reading ?? 0 }} → {{ hotReading }}（用 {{ preview.hotUse }} 吨 × {{ currentRoom.hot_water_price }}）
+              </small>
+            </span>
             <span class="val">{{ formatMoney(preview.hotFee) }}</span>
           </div>
           <div class="receipt-row">
-            <span>电费（{{ preview.elecUse }} 度 × {{ currentRoom.electric_price }}）</span>
+            <span>
+              电费
+              <small class="receipt-detail">
+                <template v-if="elecSwapped">换表合并用 {{ preview.elecUse }} 度 × {{ currentRoom.electric_price }}</template>
+                <template v-else>{{ currentRoom.elec_reading ?? 0 }} → {{ elecReading }}（用 {{ preview.elecUse }} 度 × {{ currentRoom.electric_price }}）</template>
+              </small>
+            </span>
             <span class="val">{{ formatMoney(preview.elecFee) }}</span>
           </div>
           <div v-if="extraFee !== 0" class="receipt-row">
-            <span>临时费用</span>
+            <span>临时费用 / 扣减</span>
             <span class="val">{{ formatMoney(extraFee) }}</span>
           </div>
 
           <div class="receipt-total">
-            <span class="lbl">本次应收合计</span>
+            <div>
+              <div class="lbl">本次合计金额</div>
+              <div class="receipt-upper">{{ amountToChineseUpper(preview.total) }}</div>
+            </div>
             <span class="val">{{ formatMoney(preview.total) }}</span>
           </div>
 
           <div class="receipt-foot">
-            <div class="qr">
-              <div class="qr-box">
-                <img :src="receiptPrefs.qr_data_uri || './assets/v4/pay-qr.png'" alt="收款二维码" />
+            <button
+              type="button"
+              class="sig-block sig-block--btn"
+              title="点击手写或修改电子签名"
+              @click="emit('openSignPad')"
+            >
+              <div class="sig-label">收款人电子签名（点击可重签）</div>
+              <img
+                v-if="receiptPrefs.signature_data_uri"
+                class="sig-img"
+                :src="receiptPrefs.signature_data_uri"
+                alt="收款人电子签名"
+              />
+              <div v-else class="sig-fallback">{{ receiptPrefs.payee_name || '房东' }}</div>
+              <div class="sig-meta">
+                <span>收款人：{{ receiptPrefs.payee_name || '房东' }}</span>
+                <span>{{ dueDate || billMonth }}</span>
               </div>
-              <div>
-                <div class="qr-title">扫码付房租</div>
-                <div>微信扫码支付</div>
-              </div>
-            </div>
-            <ReceiptStamp :stamp-src="receiptPrefs.stamp_data_uri" />
+            </button>
+            <ReceiptStamp :stamp-src="receiptPrefs.stamp_data_uri" :payee-name="receiptPrefs.payee_name" />
           </div>
-          <div class="receipt-payee">收款人：{{ receiptPrefs.payee_name || '房东' }}</div>
         </div>
 
         <div v-if="meterRegressionMsg" class="note note--amber" style="margin-top: var(--s-3); color: var(--red-700)">
@@ -424,8 +457,9 @@ function submitBill(copyWechat: boolean) {
                   <button v-else type="button" class="btn" @click="emit('undoPayment', b.id)">
                     撤销收款
                   </button>
-                  <button type="button" class="btn" @click="emit('copyWechat', b.id)">复制微信</button>
-                  <button type="button" class="btn" @click="emit('printBill', b.id)">打印收据</button>
+                  <button type="button" class="btn btn-soft" @click="emit('viewReceipt', b)">收款单</button>
+                  <button type="button" class="btn" @click="emit('copyWechat', b.id)">复制明细</button>
+                  <button type="button" class="btn" @click="emit('printBill', b.id)">打印</button>
                   <button
                     v-if="b.paid_amount === 0 && b.waive_amount === 0"
                     type="button"

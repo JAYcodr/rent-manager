@@ -55,3 +55,63 @@ export function computeBillPreview(params: {
   const total = +(params.rent + params.fixed + coldFee + hotFee + elecFee + params.extra).toFixed(2)
   return { coldUse, hotUse, elecUse, coldFee, hotFee, elecFee, total }
 }
+
+export function amountToChineseUpper(amount: number | string | null | undefined): string {
+  const num = Number(amount ?? 0)
+  if (!Number.isFinite(num)) return '人民币零元整'
+  const negative = num < 0
+  const centsTotal = Math.round(Math.abs(num) * 100)
+  if (centsTotal === 0) return '人民币零元整'
+
+  const digits = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
+  const smallUnits = ['', '拾', '佰', '仟']
+  const bigUnits = ['', '万', '亿']
+
+  const intPart = Math.floor(centsTotal / 100)
+  const jiao = Math.floor((centsTotal % 100) / 10)
+  const fen = centsTotal % 10
+
+  let intStr = ''
+  if (intPart > 0) {
+    let remaining = intPart
+    let unitIdx = 0
+    let needZero = false
+    while (remaining > 0) {
+      const section = remaining % 10000
+      if (section === 0) {
+        if (intStr && !needZero) needZero = true
+      } else {
+        let secStr = ''
+        let secZero = false
+        for (let i = 0; i < 4; i++) {
+          const d = Math.floor(section / 10 ** i) % 10
+          if (d === 0) {
+            if (secStr && !secZero) {
+              secStr = '零' + secStr
+              secZero = true
+            }
+          } else {
+            secStr = digits[d] + smallUnits[i] + secStr
+            secZero = false
+          }
+        }
+        intStr = secStr + bigUnits[unitIdx] + (needZero ? '零' : '') + intStr
+        needZero = section < 1000
+      }
+      remaining = Math.floor(remaining / 10000)
+      unitIdx++
+    }
+    intStr += '元'
+  }
+
+  let decStr = ''
+  if (jiao === 0 && fen === 0) {
+    decStr = '整'
+  } else {
+    if (jiao > 0) decStr += `${digits[jiao]}角`
+    else if (intStr) decStr += '零'
+    if (fen > 0) decStr += `${digits[fen]}分`
+  }
+
+  return `人民币${negative ? '负' : ''}${intStr}${decStr}`
+}

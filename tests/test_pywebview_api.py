@@ -291,6 +291,57 @@ class TestRentManagerApi(unittest.TestCase):
         del_room_ok = self.api.delete_room(rid)
         self.assertTrue(del_room_ok["ok"], del_room_ok)
 
+    def test_receipt_signature_and_no_qr_print(self) -> None:
+        """收款单应带个人章、电子签名与明细，且不放微信收款码。"""
+        import base64
+
+        self.api.save_payee_name("张房东")
+        # 1x1 透明 PNG
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+        data_uri = "data:image/png;base64," + base64.b64encode(tiny_png).decode("ascii")
+        sig_res = self.api.save_signature_data_uri(data_uri)
+        self.assertTrue(sig_res["ok"], sig_res)
+
+        prefs = self.api.get_receipt_prefs()
+        self.assertTrue(prefs["ok"], prefs)
+        self.assertTrue(prefs["data"]["signature_data_uri"].startswith("data:image/png;base64,"))
+
+        r = self.api.create_room(
+            {
+                "room_no": "501",
+                "status": "在租",
+                "tenant_name": "李敏",
+                "monthly_rent": 2850,
+                "next_pay_date": "2026-12-15",
+            }
+        )
+        b = self.api.create_bill(
+            {
+                "room_id": r["data"]["id"],
+                "bill_month": "2026-12",
+                "rent_amount": 2850,
+                "water_usage": 8,
+                "water_fee": 36,
+                "total_amount": 2886,
+                "due_date": "2026-12-15",
+                "prev_water_reading": 80,
+                "current_water_reading": 88,
+            }
+        )
+        bid = b["data"]["bill_id"]
+        self.api.record_payment(bid, 2886, 0, True, "银行转账")
+
+        out = self.api.export_bill_print(bid)
+        self.assertTrue(out["ok"], out)
+        html = Path(out["data"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("房租与水电收款单", html)
+        self.assertIn("电子签名", html)
+        self.assertIn("个人收款印章", html)
+        self.assertIn("上期 80 → 本期 88", html)
+        self.assertNotIn("收款码", html)
+
 
 if __name__ == "__main__":
     unittest.main()

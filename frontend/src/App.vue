@@ -18,8 +18,10 @@ import CollectModal from './components/CollectModal.vue'
 import ConfirmModal from './components/ConfirmModal.vue'
 import ExpenseModal from './components/ExpenseModal.vue'
 import MoveInModal from './components/MoveInModal.vue'
+import ReceiptModal from './components/ReceiptModal.vue'
 import RenewModal from './components/RenewModal.vue'
 import RoomDrawer from './components/RoomDrawer.vue'
+import SignaturePadModal from './components/SignaturePadModal.vue'
 import BillingView from './views/BillingView.vue'
 import HomeView from './views/HomeView.vue'
 import LedgerView from './views/LedgerView.vue'
@@ -68,6 +70,7 @@ const receiptPrefs = ref<ReceiptPrefs>({
   payee_name: '房东',
   qr_data_uri: '',
   stamp_data_uri: '',
+  signature_data_uri: '',
 })
 const backupInfo = ref<BackupInfo | null>(null)
 
@@ -83,6 +86,8 @@ const moveInRoomTarget = ref<RoomItem | null>(null)
 const showAddRoom = ref(false)
 const showAddExpense = ref(false)
 const showBackup = ref(false)
+const showSignPad = ref(false)
+const receiptBill = ref<BillItem | null>(null)
 const billingTargetRoomNo = ref('')
 const selectedBillingMonth = ref(new Date().toISOString().slice(0, 7))
 const selectedLedgerYear = ref(new Date().getFullYear())
@@ -538,15 +543,26 @@ function handleRestoreBackup(path?: string) {
   })
 }
 
-async function handleUploadReceiptImage(kind: 'qr' | 'stamp') {
+async function handleUploadReceiptImage(kind: 'stamp' | 'signature') {
   try {
     const res = await api.uploadReceiptImage(kind)
     if (!res.cancelled) {
       receiptPrefs.value = await api.getReceiptPrefs()
-      showToast(kind === 'qr' ? '已更新微信收款码图片' : '已更新自定义收款印章')
+      showToast(kind === 'signature' ? '已更新电子签名图片' : '已更新个人收款印章')
     }
   } catch (err) {
     showToast(err instanceof Error ? err.message : '上传图片失败')
+  }
+}
+
+async function handleSaveSignature(dataUri: string) {
+  try {
+    await api.saveSignatureDataUri(dataUri)
+    receiptPrefs.value = await api.getReceiptPrefs()
+    showSignPad.value = false
+    showToast(dataUri ? '电子签名已保存，所有收款单将自动生效！' : '已清除手写电子签名')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '保存电子签名失败')
   }
 }
 
@@ -682,6 +698,8 @@ async function handleSavePayee(name: string) {
           @batch-billing="handleBatchBilling"
           @month-change="handleBillingMonthChange"
           @open-collect="(b) => (collectBill = b)"
+          @view-receipt="(b) => (receiptBill = b)"
+          @open-sign-pad="showSignPad = true"
           @undo-payment="handleUndoPayment"
           @delete-bill="handleDeleteBill"
           @print-bill="handlePrintBill"
@@ -714,6 +732,7 @@ async function handleSavePayee(name: string) {
       :history-counts="drawerHistoryCounts"
       @close="drawerRoom = null"
       @open-collect="(b) => { drawerRoom = null; collectBill = b }"
+      @view-receipt="(b) => { drawerRoom = null; receiptBill = b }"
       @go-billing="(no) => { drawerRoom = null; goBillingWithRoom(no) }"
       @open-renew="(r) => { drawerRoom = null; renewRoomTarget = r }"
       @open-checkout="(r) => { drawerRoom = null; checkoutRoomTarget = r }"
@@ -760,7 +779,26 @@ async function handleSavePayee(name: string) {
       @export-backup="handleExportBackup"
       @restore-backup="handleRestoreBackup"
       @save-payee="handleSavePayee"
+      @open-sign-pad="showBackup = false; showSignPad = true"
       @upload-image="handleUploadReceiptImage"
+    />
+
+    <ReceiptModal
+      :open="Boolean(receiptBill)"
+      :bill="receiptBill"
+      :receipt-prefs="receiptPrefs"
+      @close="receiptBill = null"
+      @print-bill="handlePrintBill"
+      @copy-wechat="handleCopyWechat"
+      @open-sign-pad="showSignPad = true"
+    />
+
+    <SignaturePadModal
+      :open="showSignPad"
+      :current-signature="receiptPrefs.signature_data_uri"
+      @close="showSignPad = false"
+      @save="handleSaveSignature"
+      @clear-saved="handleSaveSignature('')"
     />
 
     <ConfirmModal
