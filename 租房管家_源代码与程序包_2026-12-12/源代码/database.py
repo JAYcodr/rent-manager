@@ -1,6 +1,7 @@
 """本地租房管理软件 V1.0 —— SQLite 数据库访问层（兼容门面）。
 
 阶段 B1 起：连接 / 锁 / schema / 备份实现位于 ``rentmgr.db``；
+阶段 B2 起：金额 / 周期 / 规范化纯函数位于 ``rentmgr.domain``；
 本模块保持原有公开 API 与 ``DB_PATH`` 赋值语义，供 main / 测试 / PyInstaller 使用。
 
 技术约束
@@ -26,26 +27,16 @@
 
 from __future__ import annotations
 
-import calendar
 import datetime as dt
-import math
 import os
-import re
 import sqlite3
 import sys
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Callable, Mapping, Sequence
+from decimal import Decimal
+from typing import Any, Callable, Mapping
 
 # ---------------------------------------------------------------------------
 # 常量与路径
 # ---------------------------------------------------------------------------
-
-_ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_ISO_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
-
-# 金额量化到「分」；全程序统一 ROUND_HALF_UP（四舍五入，不是银行家舍入）。
-MONEY_CENT = Decimal("0.01")
-MONEY_ROUNDING = ROUND_HALF_UP
 
 # 崩溃演练钩子：仅测试注入。生产默认 None，不得改变金额计算。
 _CRASH_HOOK: Callable[[str], None] | None = None
@@ -97,6 +88,47 @@ from rentmgr.db.schema import (
     _rebuild_meter_readings_nullable,
     _recover_interrupted_meter_rebuild,
 )
+from rentmgr.domain.constants import (
+    BILL_STATUS_PAID,
+    BILL_STATUS_UNPAID,
+    BILL_STATUSES,
+    ROOM_STATUS_RENTED,
+    ROOM_STATUS_VACANT,
+    ROOM_STATUSES,
+)
+from rentmgr.domain.money import (
+    MONEY_CENT,
+    MONEY_ROUNDING,
+    _bill_total,
+    _norm_money,
+    _norm_optional_money,
+    calc_utility_fee,
+    format_money,
+    money_float,
+    quantize_money,
+    sum_money,
+    to_decimal,
+)
+from rentmgr.domain.norms import (
+    _ISO_DATE_PATTERN,
+    _ISO_MONTH_PATTERN,
+    _clean_text,
+    _coerce_today,
+    _norm_bill_status,
+    _norm_date,
+    _norm_days,
+    _norm_id,
+    _norm_limit,
+    _norm_month,
+    _norm_room_status,
+    _today_iso,
+)
+from rentmgr.domain.rent import (
+    _period_full_month_end,
+    align_pay_day_to_month,
+    calculate_period_rent,
+    default_rent_period_for_pay_day,
+)
 
 
 def _crash_point(name: str) -> None:
@@ -113,229 +145,6 @@ DB_PATH = _DEFAULT_DB_PATH
 # 内 ``import database`` / 读 DB_PATH 时加载出第二份模块。
 if __name__ == "__main__":
     sys.modules.setdefault("database", sys.modules[__name__])
-
-ROOM_STATUS_RENTED = "在租"
-ROOM_STATUS_VACANT = "空置"
-ROOM_STATUSES = (ROOM_STATUS_RENTED, ROOM_STATUS_VACANT)
-
-BILL_STATUS_UNPAID = "未收"
-BILL_STATUS_PAID = "已收"
-BILL_STATUSES = (BILL_STATUS_UNPAID, BILL_STATUS_PAID)
-
-
-# ---------------------------------------------------------------------------
-# 通用校验 / 转换工具
-# ---------------------------------------------------------------------------
-
-
-def _clean_text(value: Any) -> str:
-    return "" if value is None else str(value).strip()
-
-
-def to_decimal(value: Any, field: str = "amount") -> Decimal:
-    """把任意输入转为 ``Decimal``（不做舍入）。
-
-    浮点走 ``Decimal(str(value))``，避免 ``Decimal(0.1)`` 引入二进制误差；
-    数据库 REAL 读出的已有金额也按此路径无损进入十进制计算层。
-    """
-    if isinstance(value, bool):
-        raise ValueError(f"{field} 必须是数字，收到：{value!r}")
-    try:
-        if isinstance(value, Decimal):
-            number = value
-        elif isinstance(value, int):
-            number = Decimal(value)
-        elif isinstance(value, float):
-            if not math.isfinite(value):
-                raise ValueError(f"{field} 必须是有限数字")
-            number = Decimal(str(value))
-        else:
-            text = str(value).strip()
-            if not text:
-                raise ValueError(f"{field} 必须是数字，收到：{value!r}")
-            number = Decimal(text)
-    except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
-        if isinstance(exc, ValueError) and field in str(exc):
-            raise
-        raise ValueError(f"{field} 必须是数字，收到：{value!r}") from None
-    if not number.is_finite():
-        raise ValueError(f"{field} 必须是有限数字")
-    return number
-
-
-def quantize_money(value: Any, field: str = "amount") -> Decimal:
-    """四舍五入到分（``ROUND_HALF_UP``），返回 ``Decimal``。"""
-    number = to_decimal(value, field)
-    try:
-        return number.quantize(MONEY_CENT, rounding=MONEY_ROUNDING)
-    except (InvalidOperation, OverflowError):
-        raise ValueError(f"{field} 超出可计算范围") from None
-
-
-def money_float(value: Any, field: str = "amount") -> float:
-    """量化到分后返回 float，供写入 REAL / 对外 API 使用。"""
-    return float(quantize_money(value, field))
-
-
-def sum_money(
-    values: Sequence[Any] | None = None,
-    *extra: Any,
-    field: str = "amount",
-) -> float:
-    """多笔金额按分累加，避免 float 漂移；结果再四舍五入到分。"""
-    total = Decimal("0")
-    items: list[Any] = []
-    if values is not None:
-        items.extend(values)
-    items.extend(extra)
-    for item in items:
-        if item is None or (isinstance(item, str) and not item.strip()):
-            continue
-        total += quantize_money(item, field)
-    return float(total.quantize(MONEY_CENT, rounding=MONEY_ROUNDING))
-
-
-def calc_utility_fee(
-    usage: Any,
-    price: Any,
-    *,
-    usage_field: str = "usage",
-    price_field: str = "price",
-) -> float:
-    """水电费：单价 × 用量，乘积再 ``ROUND_HALF_UP`` 到分。
-
-    用量先量化到分位精度（与抄表读数一致）；单价保持输入精度参与乘法，
-    避免把 0.005 这类极小单价提前进成 0.01 造成多收。入库的单价本身
-    仍由 ``_norm_money`` 四舍五入到分。
-    """
-    usage_dec = quantize_money(usage, usage_field)
-    price_dec = to_decimal(price, price_field)
-    try:
-        fee = (usage_dec * price_dec).quantize(
-            MONEY_CENT, rounding=MONEY_ROUNDING
-        )
-    except (InvalidOperation, OverflowError):
-        raise ValueError("水电费用超出可计算范围") from None
-    return float(fee)
-
-
-def format_money(value: Any, *, empty: str = "—") -> str:
-    """统一金额显示：¥1,234.56；非法值返回 empty。"""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return empty
-    try:
-        amount = quantize_money(value)
-    except (ValueError, InvalidOperation, OverflowError):
-        return empty
-    return f"¥{amount:,.2f}"
-
-
-def _norm_money(value: Any, field: str) -> float:
-    """校验非负金额/读数，并四舍五入到分后返回 float。"""
-    number = quantize_money(value, field)
-    if number < 0:
-        raise ValueError(f"{field} 不能为负数")
-    return float(number)
-
-
-def _norm_optional_money(value: Any, field: str) -> float | None:
-    """允许 None 的读数/金额；空字符串也按未填写处理。"""
-    if value is None:
-        return None
-    if isinstance(value, str) and not value.strip():
-        return None
-    return _norm_money(value, field)
-
-
-def _norm_date(value: Any, field: str, required: bool = False) -> str:
-    """校验并规范化为 YYYY-MM-DD；空值仅在非必填时允许。"""
-    text = _clean_text(value)
-    if not text:
-        if required:
-            raise ValueError(f"{field} 不能为空，格式为 YYYY-MM-DD")
-        return ""
-    if not _ISO_DATE_PATTERN.fullmatch(text):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM-DD，收到：{text!r}")
-    try:
-        return dt.date.fromisoformat(text).isoformat()
-    except (ValueError, OverflowError):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM-DD，收到：{text!r}") from None
-
-
-def _norm_month(value: Any, field: str = "bill_month") -> str:
-    text = _clean_text(value)
-    if not text:
-        raise ValueError(f"{field} 不能为空，格式为 YYYY-MM")
-    if not _ISO_MONTH_PATTERN.fullmatch(text):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM，收到：{text!r}")
-    try:
-        parsed = dt.datetime.strptime(text, "%Y-%m")
-    except (ValueError, OverflowError):
-        raise ValueError(f"{field} 格式必须是 YYYY-MM，收到：{text!r}") from None
-    return parsed.strftime("%Y-%m")
-
-
-def _norm_room_status(value: Any) -> str:
-    text = _clean_text(value)
-    if text not in ROOM_STATUSES:
-        raise ValueError(f"房源状态必须是 {'/'.join(ROOM_STATUSES)}，收到：{text!r}")
-    return text
-
-
-def _norm_bill_status(value: Any) -> str:
-    text = _clean_text(value)
-    if text not in BILL_STATUSES:
-        raise ValueError(f"账单状态必须是 {'/'.join(BILL_STATUSES)}，收到：{text!r}")
-    return text
-
-
-def _norm_id(value: Any, field: str = "id") -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} 必须是整数")
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{field} 必须是整数，收到：{value!r}") from None
-    return number
-
-
-def _norm_days(value: Any, field: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} 必须是非负整数")
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{field} 必须是非负整数，收到：{value!r}") from None
-    if number < 0:
-        raise ValueError(f"{field} 不能为负数")
-    return number
-
-
-def _norm_limit(value: Any) -> int | None:
-    if value is None:
-        return None
-    limit = _norm_id(value, "limit")
-    if limit <= 0:
-        raise ValueError("limit 必须是正整数")
-    return limit
-
-
-def _today_iso() -> str:
-    return dt.date.today().isoformat()
-
-
-def _coerce_today(value: Any = None) -> dt.date:
-    """把 None / date / datetime / ISO 字符串统一成 date。"""
-    if value is None:
-        return dt.date.today()
-    if isinstance(value, dt.datetime):
-        return value.date()
-    if isinstance(value, dt.date):
-        return value
-    try:
-        return dt.date.fromisoformat(_clean_text(value))
-    except ValueError:
-        raise ValueError(f"today 格式必须是 YYYY-MM-DD，收到：{value!r}") from None
 
 
 def _fetch_one(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> dict | None:
@@ -914,26 +723,6 @@ def _norm_bill_values(fields: Mapping[str, Any]) -> dict[str, Any]:
     return values
 
 
-def _bill_total(
-    rent_amount: float,
-    water_fee: float,
-    electric_fee: float,
-    other_fee: float,
-    hot_water_fee: float = 0.0,
-) -> float:
-    """房租 + 水/电/热水 + 其他，按分累加后再 ROUND_HALF_UP。"""
-    return sum_money(
-        (
-            rent_amount,
-            water_fee,
-            electric_fee,
-            hot_water_fee,
-            other_fee,
-        ),
-        field="total_amount",
-    )
-
-
 def add_bill(
     room_id: int,
     bill_month: str,
@@ -1509,150 +1298,7 @@ def get_startup_warnings(
     }
 
 
-# ---------------------------------------------------------------------------
-# 租金结算周期算法
-# ---------------------------------------------------------------------------
-
-
-def align_pay_day_to_month(bill_month: str, pay_day: int) -> str:
-    """把交租日号对齐到指定账单月份，返回 YYYY-MM-DD。
-
-    例如 pay_day=31、bill_month=2026-02 -> 2026-02-28。
-    """
-    month_text = _norm_month(bill_month)
-    if isinstance(pay_day, bool):
-        raise ValueError("pay_day 必须是 1-31 的整数")
-    try:
-        day = int(pay_day)
-    except (TypeError, ValueError):
-        raise ValueError(f"pay_day 必须是 1-31 的整数，收到：{pay_day!r}") from None
-    if day < 1 or day > 31:
-        raise ValueError(f"pay_day 必须是 1-31 的整数，收到：{pay_day!r}")
-    year, month = map(int, month_text.split("-"))
-    last_day = calendar.monthrange(year, month)[1]
-    return dt.date(year, month, min(day, last_day)).isoformat()
-
-
-def default_rent_period_for_pay_day(
-    bill_month: str, pay_day: int
-) -> tuple[str, str]:
-    """按账单月份与交租日号生成默认结算周期（满 1 个对日月）。"""
-    start_text = align_pay_day_to_month(bill_month, pay_day)
-    start = dt.date.fromisoformat(start_text)
-    end = _period_full_month_end(start, 1)
-    return start_text, end.isoformat()
-
-
-def _period_full_month_end(
-    start: dt.date, months: int
-) -> dt.date:
-    """返回从 start 起满 months 个对日结算月的最后一天。
-
-    统一按对日满月：目标月存在 start.day 时取该日前一天；
-    只有目标月没有这个日号（如 31 日遇到 2 月）时才取目标月最后一天。
-    例如：
-    * 2026-04-30 满 1 个月到 2026-05-29；
-    * 2026-02-28 满 1 个月到 2026-03-27；
-    * 2026-01-31 满 1 个月到 2026-02-28（2 月没有 31 日）。
-    """
-    month_index = start.year * 12 + (start.month - 1) + months
-    year, month_zero_based = divmod(month_index, 12)
-    month = month_zero_based + 1
-    if year < 1 or year > 9999:
-        raise OverflowError("租金结算日期超出可处理范围")
-    last_day = calendar.monthrange(year, month)[1]
-    if start.day > last_day:
-        return dt.date(year, month, last_day)
-    return dt.date(year, month, start.day) - dt.timedelta(days=1)
-
-
-def calculate_period_rent(
-    monthly_rent: float,
-    start_date: str,
-    end_date: str,
-    days_per_month: int = 30,
-) -> dict[str, Any]:
-    """按“含首尾对日满月法”计算一段租金结算周期的房租。
-
-    规则：
-    * 从 start_date 起，推进 1 个自然月的前一天算满 1 个月；
-      目标月份不存在 start_date 的日号时，取目标月最后一天
-      （如 01-31 至 02-28 / 闰年 02-29 算满 1 个月）。
-    * 先按满月数 × 月租金计算，再用剩余零头天数按
-      月租金 / days_per_month × 天数 折算；总天数含首尾。
-    * 最终金额按 ROUND_HALF_UP 四舍五入到分（与全程序金额规则一致）。
-
-    返回 rent_amount / full_months / extra_days / total_days / calc_note。
-    """
-    start_text = _norm_date(start_date, "start_date", required=True)
-    end_text = _norm_date(end_date, "end_date", required=True)
-    start = dt.date.fromisoformat(start_text)
-    end = dt.date.fromisoformat(end_text)
-    if end < start:
-        raise ValueError(
-            f"end_date 不能早于 start_date：{end_text} < {start_text}"
-        )
-
-    monthly_rent = _norm_money(monthly_rent, "monthly_rent")
-    days_per_month = _norm_days(days_per_month, "days_per_month")
-    if days_per_month <= 0:
-        raise ValueError("days_per_month 必须是正整数")
-
-    total_days = (end - start).days + 1
-
-    full_months = 0
-    last_full_end = start - dt.timedelta(days=1)
-    months = 1
-    # 日期上限约为公元 9999 年，120000 个月已足够覆盖全部合法区间。
-    while months <= 120000:
-        try:
-            candidate = _period_full_month_end(start, months)
-        except (OverflowError, ValueError):
-            break
-        if candidate > end:
-            break
-        full_months = months
-        last_full_end = candidate
-        months += 1
-
-    extra_days = (end - last_full_end).days
-    if extra_days < 0:  # 防御性兜底，正常路径不会发生
-        extra_days = 0
-
-    monthly_decimal = quantize_money(monthly_rent, "monthly_rent")
-    daily_decimal = monthly_decimal / Decimal(days_per_month)
-    raw_amount = (
-        monthly_decimal * Decimal(full_months)
-        + daily_decimal * Decimal(extra_days)
-    )
-    try:
-        rounded = raw_amount.quantize(
-            MONEY_CENT, rounding=MONEY_ROUNDING
-        )
-    except (InvalidOperation, OverflowError):
-        raise ValueError("月租金超出可计算范围") from None
-    rent_amount = float(rounded)
-
-    range_text = f"{start_text} 至 {end_text}"
-    if full_months == 0:
-        calc_note = (
-            f"{range_text}（{total_days}天，"
-            f"按{days_per_month}天/月折算）"
-        )
-    elif extra_days == 0:
-        calc_note = f"{range_text}（满{full_months}个月）"
-    else:
-        calc_note = (
-            f"{range_text}（满{full_months}个月+{extra_days}天）"
-        )
-
-    return {
-        "rent_amount": rent_amount,
-        "full_months": full_months,
-        "extra_days": extra_days,
-        "total_days": total_days,
-        "calc_note": calc_note,
-    }
+# 租金结算周期算法已迁至 rentmgr.domain.rent；门面 re-export 见文件顶部。
 
 
 # ---------------------------------------------------------------------------
