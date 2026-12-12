@@ -1,0 +1,55 @@
+{
+  "bill_total": "1000.40",
+  "format_money_1000_40": "¥1,000.40",
+  "quantize": {
+    "0.005": "0.01",
+    "1.234": "1.23",
+    "1.235": "1.24"
+  },
+  "sum_0_01_x1000": "10.00",
+  "sum_0_1_x1000": "100.00",
+  "utility_fees": [
+    {
+      "fee": "0.00",
+      "label": "zero_usage",
+      "price": 5,
+      "usage": 0
+    },
+    {
+      "fee": "0.00",
+      "label": "zero_price",
+      "price": 0,
+      "usage": 100
+    },
+    {
+      "fee": "0.00",
+      "label": "tiny_price_rounds_down",
+      "price": "0.001",
+      "usage": 3
+    },
+    {
+      "fee": "0.01",
+      "label": "half_up_critical",
+      "price": "0.005",
+      "usage": 2
+    },
+    {
+      "fee": "1.00",
+      "label": "repeat_333",
+      "price": "0.333",
+      "usage": 3
+    },
+    {
+      "fee": "12.35",
+      "label": "multi_decimal",
+      "price": "1.2345",
+      "usage": 10
+    },
+    {
+      "fee": "123000.00",
+      "label": "large_usage",
+      "price": "1.23",
+      "usage": 100000
+    }
+  ]
+}

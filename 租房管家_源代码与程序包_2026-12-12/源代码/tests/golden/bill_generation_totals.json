@@ -1,0 +1,55 @@
+{
+  "bill": {
+    "bill_month": "2026-12",
+    "current_electric_reading": "260.00",
+    "current_hot_water_reading": "35.00",
+    "current_water_reading": "112.50",
+    "due_date": "2026-12-15",
+    "electric_fee": "72.00",
+    "electric_usage": "60.00",
+    "hot_water_fee": "40.00",
+    "hot_water_usage": "5.00",
+    "other_fee": "50.00",
+    "prev_electric_reading": "200.00",
+    "prev_hot_water_reading": "30.00",
+    "prev_water_reading": "100.00",
+    "reading_date": "2026-12-12",
+    "rent_amount": "1500.00",
+    "rent_calc_note": "2026-12-15 至 2027-01-14（满1个月）",
+    "rent_end_date": "2027-01-14",
+    "rent_start_date": "2026-12-15",
+    "status": "未收",
+    "total_amount": "1705.75",
+    "water_fee": "43.75",
+    "water_usage": "12.50"
+  },
+  "period": {
+    "calc_note": "2026-12-15 至 2027-01-14（满1个月）",
+    "extra_days": 0,
+    "full_months": 1,
+    "rent_amount": "1500.00"
+  },
+  "previous_readings": {
+    "electric": "200.00",
+    "hot_water": "30.00",
+    "water": "100.00"
+  },
+  "reading_saved": true,
+  "recomputed_total": "1705.75",
+  "room": {
+    "electric_price": "1.20",
+    "fixed_fee": "50.00",
+    "hot_water_price": "8.00",
+    "monthly_rent": "1500.00",
+    "next_pay_date": "2026-12-15",
+    "room_no": "G-101",
+    "status": "在租",
+    "tenant_name": "金标准甲",
+    "water_price": "3.50"
+  },
+  "usages": {
+    "electric": "60.00",
+    "hot_water": "5.00",
+    "water": "12.50"
+  }
+}
