@@ -1,8 +1,20 @@
 # 租房管家
 
-本地租房管理软件。用来记房源、抄水电表、出账、收款和提醒。数据保存在本机，不需要联网，运行时也不依赖第三方库。
+本地租房管理软件。用来记房源、抄水电表、出账、收款、退租结算和提醒。
+数据保存在本机，不需要联网，运行时也不依赖第三方库。
 
 需要 Python 3.10 或更高版本。
+
+## 功能
+
+- **房源**：房号、租客、押金、水电与热水单价、固定杂费、合同起止日、付款周期（月付 / 季付 / 半年付 / 年付）
+- **出账**：按冷水 / 热水 / 电表分表抄读，填完即时算金额；支持换表、同月多张不重叠账单、批量抄表出账
+- **收款**：部分收款、抹零、收款方式、撤销收款；收齐后按付款周期顺延下次交租日，可撤销顺延
+- **退租与入住**：押金 − 未结 − 扣款算出应退（可为负），末期账单与结算单一起生成；新租客入住不改历史账单上的租客名
+- **收支**：年度看板（已收 / 欠收 / 支出 / 净收入）、支出台账、收费模板、收据的印章与收款码
+- **提醒**：首页分「该收款 / 该出账 / 合同到期」；可选 QQ 邮箱推送到微信
+- **导出**：日历 .ics、账单 CSV、可直接打印或存 PDF 的结算单 HTML
+- **安全**：有历史记录的房源只能停用不能删除；单实例锁；升级前自动备份，备份失败即中止
 
 ## 运行
 
@@ -21,9 +33,16 @@ Windows 上也可以先安装 Python，勾选 Add Python to PATH，再在本目�
 - Windows：`文档\租房管家数据\rent.db`
 - 其他系统：`~/Documents/租房管家数据/rent.db`
 
-程序升级数据库结构前，会先在同一目录生成 `.bak`。备份失败时升级会中止。回退时先关闭程序，再用备份替换 `rent.db`。程序不会自动覆盖原库。
+导出目录 `exports\`、通知配置和界面偏好仍在程序目录。
+如果程序目录里有旧版本的 `rent.db`，首次启动会校验后迁移到文档目录，
+旧文件改名为 `rent.db.migrated-<时间戳>` 保留；两边都有且内容不同时拒绝启动，
+不会自动合并。
 
-通知配置和印章仍放在程序目录。测试时可以用 `database.DB_PATH` 指定临时库。
+程序升级数据库结构前会先在同一目录生成 `.bak`，备份失败时升级会中止。
+正常关闭程序会留最近 7 份 `rent.db.auto-*.bak`。回退时先关闭程序，
+再用备份替换 `rent.db`——程序不会自动覆盖原库。
+
+测试时可以用 `database.DB_PATH` 指定临时库。
 
 ## 仓库结构
 
@@ -33,7 +52,7 @@ database.py          对外接口，测试也从这里导入
 rentmgr/             数据库、金额规则、业务和界面
 exporter.py          日历、CSV 和打印单
 notifier.py          手机通知
-tests/               金标准快照
+tests/               金标准快照与性能基线
 test_*.py            红线、安全和各期专项测试
 docs/使用说明.txt    给使用者的操作说明
 README.txt           打包后一并带上的详细说明
@@ -44,14 +63,22 @@ build_exe.bat        Windows 文件夹版打包
 
 ## 自检
 
-在仓库根目录执行：
+在仓库根目录执行（Windows 上建议先设 `PYTHONUTF8=1`）：
 
 ```bash
 python database.py
 python test_billing_safety.py
 python test_data_safety.py
+python test_flow_redlines.py
 python test_upgrade_restore_drill.py
 python tests/test_characterization_golden.py
+python test_p1_safety.py
+python test_p2_ux.py
+python test_p3_history.py
+python test_p4_collect.py
+python test_p5_checkout.py
+python test_p6_stats.py
+python test_p7_cycle.py
 ```
 
 Linux 上如果要跑界面测试，需要 `xvfb`：
@@ -72,5 +99,5 @@ dist\租房管家_文件夹版\租房管家.exe
 
 ## 说明文档
 
-- 家人使用、备份恢复、日历导出和手机通知：见 [docs/使用说明.txt](docs/使用说明.txt)
-- 金额规则、打印和更多操作：见 [README.txt](README.txt)
+- 家人使用、数据位置、备份恢复、收款退租、手机通知：见 [docs/使用说明.txt](docs/使用说明.txt)
+- 金额规则、打印、发版验收清单等完整说明：见 [README.txt](README.txt)
