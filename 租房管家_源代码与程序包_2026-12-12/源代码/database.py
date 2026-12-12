@@ -205,6 +205,24 @@ from rentmgr.repos.reminders import (
     get_upcoming_pay_rooms,
 )
 from rentmgr.services.billing import create_bill_with_optional_reading
+from rentmgr.repos.ledger import (
+    add_charge_template,
+    add_expense,
+    delete_charge_template,
+    delete_expense,
+    get_charge_template,
+    list_charge_templates,
+    list_expenses,
+)
+from rentmgr.services.receipts import (
+    install_receipt_image,
+    load_receipt_prefs,
+    qr_image_path,
+    save_payee_name,
+    save_qr_copy,
+    stamp_image_path,
+)
+from rentmgr.services.stats import year_summary
 from rentmgr.services.checkout import (
     batch_create_bills,
     checkout_room,
@@ -397,7 +415,7 @@ def _run_self_test() -> int:
             check(
                 "V2 旧库升级到 V5",
                 version_now == _SCHEMA_VERSION
-                and version_now == 8
+                and version_now == 9
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(
@@ -1414,6 +1432,20 @@ __all__ = [
     "checkout_room",
     "move_in_tenant",
     "batch_create_bills",
+    "add_expense",
+    "list_expenses",
+    "delete_expense",
+    "add_charge_template",
+    "list_charge_templates",
+    "get_charge_template",
+    "delete_charge_template",
+    "year_summary",
+    "load_receipt_prefs",
+    "save_payee_name",
+    "install_receipt_image",
+    "stamp_image_path",
+    "qr_image_path",
+    "save_qr_copy",
     "get_overdue_bills",
     "get_due_soon_bills",
     "find_overlapping_rent_bills",

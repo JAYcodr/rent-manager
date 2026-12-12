@@ -216,6 +216,8 @@ table.fees tfoot .total {
   letter-spacing: 1px;
 }
 .payee { margin-top: 4px; color: #3F4854; font-size: 13.5px; }
+.pay-qr { margin-top: 16px; }
+.qr-img { width: 132px; height: 132px; object-fit: contain; }
 .stamp-box {
   position: relative;
   width: 132px;
@@ -380,20 +382,40 @@ def _html_text(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
-def _load_stamp_data_uri() -> str:
-    """读取 APP_DIR/stamp.png 并转为可在 HTML 中内嵌的 data URI。"""
-    path = os.path.join(APP_DIR, "stamp.png")
+def _image_data_uri(path: str) -> str:
+    """把印章或收款码图片转成可内嵌的 data URI。读失败时返回空串。"""
     try:
-        if not os.path.isfile(path):
+        if not path or not os.path.isfile(path):
             return ""
         with open(path, "rb") as handle:
             payload = handle.read()
         if not payload:
             return ""
+        if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif payload.startswith(b"\xff\xd8"):
+            mime = "image/jpeg"
+        elif payload.startswith(b"GIF87a") or payload.startswith(b"GIF89a"):
+            mime = "image/gif"
+        else:
+            return ""
         encoded = base64.b64encode(payload).decode("ascii")
-        return f"data:image/png;base64,{encoded}"
+        return f"data:{mime};base64,{encoded}"
     except (OSError, ValueError):
         return ""
+
+
+def _load_stamp_data_uri() -> str:
+    """优先读数据目录里用户选的印章，其次兼容程序目录里的 stamp.png。"""
+    from rentmgr.services.receipts import stamp_image_path
+
+    return _image_data_uri(stamp_image_path())
+
+
+def _load_qr_data_uri() -> str:
+    from rentmgr.services.receipts import qr_image_path
+
+    return _image_data_uri(qr_image_path())
 
 
 def _reading_detail_html(
@@ -905,6 +927,17 @@ def export_bill_print_html(
     )
 
     stamp_uri = _load_stamp_data_uri() if is_paid else ""
+    qr_uri = _load_qr_data_uri()
+    if qr_uri:
+        qr_html = (
+            '<section class="pay-qr">'
+            '<div class="sig-title">收款码</div>'
+            f'<img class="qr-img" src="{qr_uri}" alt="收款码">'
+            "<div>请用手机扫码付款。可在软件里把这张收款码另存为图片。</div>"
+            "</section>"
+        )
+    else:
+        qr_html = ""
     if stamp_uri:
         stamp_html = (
             f'<img class="stamp-img" src="{stamp_uri}" '
@@ -987,6 +1020,7 @@ def export_bill_print_html(
       </div>
     </section>
 
+    {qr_html}
     <footer class="foot">
       本结算单由租房管理软件生成，请核对各项费用后签章留存。
     </footer>

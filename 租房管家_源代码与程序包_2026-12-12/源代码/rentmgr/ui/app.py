@@ -18,6 +18,7 @@ import exporter
 import notifier
 
 from rentmgr.ui.billing import BillingPage
+from rentmgr.ui.ledger import LedgerPage
 from rentmgr.ui.dialogs.notify import NotifySettingsDialog
 from rentmgr.ui.dialogs.room import RoomDialog
 from rentmgr.ui.formatters import chinese_today, date_text, days_text, money_text, name_text
@@ -511,6 +512,7 @@ class RentApp(tk.Tk):
             ("home", "首页预警"),
             ("rooms", "房源管理"),
             ("billing", "抄表与账单"),
+            ("ledger", "收支"),
         )
         for key, label_text in nav_specs:
             self._create_nav_item(tabs_bar, key, label_text)
@@ -624,11 +626,13 @@ class RentApp(tk.Tk):
         self._build_home_tab()
         self._build_rooms_tab()
         self.billing_page = BillingPage(self._page_host, self)
+        self.ledger_page = LedgerPage(self._page_host, self)
 
         self._pages: dict[str, tk.Widget] = {
             "home": self.home_tab,
             "rooms": self.rooms_tab,
             "billing": self.billing_page,
+            "ledger": self.ledger_page,
         }
         for page in self._pages.values():
             page.grid(row=0, column=0, sticky="nsew")
@@ -740,6 +744,8 @@ class RentApp(tk.Tk):
                 self.refresh_rooms()
             elif key == "billing":
                 self.billing_page.on_tab_activated()
+            elif key == "ledger":
+                self.ledger_page.on_tab_activated()
 
     # -- 首页预警 -----------------------------------------------------------
 

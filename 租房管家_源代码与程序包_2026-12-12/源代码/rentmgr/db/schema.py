@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 8
+_SCHEMA_VERSION = 9
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -247,6 +247,29 @@ CREATE INDEX IF NOT EXISTS idx_bills_month
     ON bills (bill_month DESC);
 CREATE INDEX IF NOT EXISTS idx_bills_room_month
     ON bills (room_id, bill_month);
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expense_date TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '维修',
+    amount REAL NOT NULL DEFAULT 0,
+    room_id INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS charge_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    monthly_rent REAL NOT NULL DEFAULT 0,
+    water_price REAL NOT NULL DEFAULT 0,
+    electric_price REAL NOT NULL DEFAULT 0,
+    hot_water_price REAL NOT NULL DEFAULT 0,
+    fixed_fee REAL NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_date
+    ON expenses (expense_date DESC, id DESC);
 """
 
 
@@ -721,6 +744,38 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
         )
         """
+    )
+
+    # V9：支出台账与收费模板。只建表，不改已有账单金额。
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS expenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            expense_date TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '维修',
+            amount REAL NOT NULL DEFAULT 0,
+            room_id INTEGER,
+            note TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE SET NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS charge_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            monthly_rent REAL NOT NULL DEFAULT 0,
+            water_price REAL NOT NULL DEFAULT 0,
+            electric_price REAL NOT NULL DEFAULT 0,
+            hot_water_price REAL NOT NULL DEFAULT 0,
+            fixed_fee REAL NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_expenses_date "
+        "ON expenses (expense_date DESC, id DESC)"
     )
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")

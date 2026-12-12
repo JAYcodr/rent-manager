@@ -249,6 +249,7 @@ class RoomDialog(tk.Toplevel):
         )
         self._add_text_row(fee_body, 5, "每月固定杂费（元）", "fixed_fee")
         self._add_text_row(fee_body, 7, "固定杂费说明", "fixed_fee_note")
+        self._add_template_row(fee_body)
 
         if self.mode == "add":
             initial_card = tk.Frame(
@@ -551,6 +552,57 @@ class RoomDialog(tk.Toplevel):
             if "不能为负数" in message:
                 raise ValueError(f"{label}不能为负数") from None
             raise ValueError(message) from None
+
+    def _add_template_row(self, parent: tk.Misc) -> None:
+        tk.Label(
+            parent,
+            text="套用收费模板",
+            bg=CARD,
+            fg=MUTED,
+            font=self._small_font,
+            anchor="w",
+        ).grid(row=8, column=0, sticky="w", pady=(8, 0))
+        self.template_var = tk.StringVar()
+        try:
+            names = [str(row["name"]) for row in db.list_charge_templates()]
+        except Exception:
+            names = []
+        box = ttk.Combobox(
+            parent,
+            textvariable=self.template_var,
+            values=names,
+            state="readonly",
+            width=18,
+        )
+        box.grid(row=8, column=1, sticky="ew", pady=(8, 0))
+        ttk.Button(
+            parent,
+            text="填入单价",
+            style="Ghost.TButton",
+            command=self._apply_template,
+        ).grid(row=9, column=1, sticky="w", pady=(4, 0))
+
+    def _apply_template(self) -> None:
+        name = self.template_var.get().strip()
+        if not name:
+            messagebox.showinfo("请选择模板", "请先选一个收费模板。", parent=self)
+            return
+        chosen = None
+        for row in db.list_charge_templates():
+            if str(row.get("name") or "") == name:
+                chosen = row
+                break
+        if chosen is None:
+            messagebox.showinfo("模板不存在", "这个模板可能已被删除。", parent=self)
+            return
+        for key in (
+            "monthly_rent",
+            "water_price",
+            "electric_price",
+            "hot_water_price",
+            "fixed_fee",
+        ):
+            self.vars[key].set(number_to_text(chosen.get(key)))
 
     def _copy_rent_to_deposit(self) -> None:
         rent = self.vars["monthly_rent"].get().strip()

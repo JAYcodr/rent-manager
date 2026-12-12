@@ -60,7 +60,10 @@ class BillingPage(ttk.Frame):
         self._calc_enabled = False
         self._preview_shown = False
         self._saving = False
-        self._last_payee_name = ""
+        try:
+            self._last_payee_name = str(db.load_receipt_prefs().get("payee_name") or "")
+        except Exception:
+            self._last_payee_name = ""
         # 仅在账单月份真正变化时重算应交日/周期，避免 FocusOut 覆盖手改。
         self._last_synced_bill_month: str | None = None
         # 选房源时锁定交租日号，避免跨月对齐把 31 日冲成 28 后再丢失。
@@ -2201,6 +2204,10 @@ class BillingPage(ttk.Frame):
         if payee is None:
             return
         self._last_payee_name = payee.strip()
+        try:
+            db.save_payee_name(self._last_payee_name)
+        except Exception:
+            pass
         try:
             path = exporter.print_bill(
                 int(bill["id"]),
