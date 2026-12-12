@@ -53,7 +53,7 @@ def restore_database_from_backup(
     backup_path: str,
     db_path: str | os.PathLike[str] | None = None,
 ) -> str:
-    """用备份替换当前库。先把当前库另存一份，失败时当前库保持可恢复。"""
+    """用备份替换当前库。先把当前库另存一份；恢复后的检查失败时写回原库。"""
     current = _resolve_db_path(db_path)
     backup = os.path.abspath(backup_path)
     if not os.path.isfile(backup):
@@ -69,12 +69,20 @@ def restore_database_from_backup(
         )
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     safety = f"{current}.pre-restore-{stamp}.bak"
-    if os.path.isfile(current):
+    had_current = os.path.isfile(current)
+    if had_current:
         _sqlite_backup_to(current, safety)
-    _sqlite_backup_to(backup, current)
-    init_db(current)
-    with get_connection(current) as conn:
-        assert_database_integrity(conn, current)
+    try:
+        _sqlite_backup_to(backup, current)
+        init_db(current)
+        with get_connection(current) as conn:
+            assert_database_integrity(conn, current)
+    except Exception:
+        if had_current and os.path.isfile(safety):
+            _sqlite_backup_to(safety, current)
+        elif not had_current and os.path.isfile(current):
+            os.remove(current)
+        raise
     return current
 
 

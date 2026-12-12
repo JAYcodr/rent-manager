@@ -182,6 +182,70 @@ class P1SafetyTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(legacy))
         self.assertTrue(os.path.isfile(target))
 
+    def test_payment_difference_refuses_legacy_retire(self) -> None:
+        legacy_dir = os.path.join(self._tmpdir.name, "legacy-pay")
+        target_dir = os.path.join(self._tmpdir.name, "docs-pay")
+        os.makedirs(legacy_dir)
+        os.makedirs(target_dir)
+        legacy = os.path.join(legacy_dir, "rent.db")
+        target = os.path.join(target_dir, "rent.db")
+
+        db.DB_PATH = legacy
+        db.init_db()
+        room_id = db.add_room(room_no="同房", monthly_rent=100)
+        bill_id = db.add_bill(room_id, "2026-12", rent_amount=100)
+        import shutil
+
+        shutil.copy2(legacy, target)
+        db.DB_PATH = target
+        db.mark_bill_paid(bill_id)
+
+        db.DB_PATH = target
+        with mock.patch(
+            "rentmgr.db.datadir.preferred_db_path", return_value=target
+        ), mock.patch(
+            "rentmgr.db.datadir._legacy_db_path", return_value=legacy
+        ):
+            with self.assertRaises(db.DataHomeConflictError):
+                db.prepare_data_home()
+        self.assertTrue(os.path.isfile(legacy))
+        self.assertTrue(os.path.isfile(target))
+        conn = sqlite3.connect(legacy)
+        try:
+            paid = conn.execute(
+                "SELECT paid_amount FROM bills WHERE id = ?", (bill_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertAlmostEqual(float(paid or 0), 0.0, places=2)
+
+    def test_failed_restore_puts_previous_database_back(self) -> None:
+        room_id = db.add_room(room_no="恢-1", monthly_rent=800)
+        db.add_bill(room_id, "2026-12", rent_amount=800)
+        too_new = os.path.join(self._tmpdir.name, "too-new.db")
+        conn = sqlite3.connect(db.DB_PATH)
+        try:
+            conn.execute("PRAGMA user_version = 99")
+            conn.commit()
+        finally:
+            conn.close()
+        import shutil
+
+        shutil.copy2(db.DB_PATH, too_new)
+        conn = sqlite3.connect(db.DB_PATH)
+        try:
+            conn.execute("PRAGMA user_version = 11")
+            conn.commit()
+        finally:
+            conn.close()
+        db.add_bill(room_id, "2027-01", rent_amount=50)
+        with self.assertRaises(db.SchemaTooNewError):
+            db.restore_database_from_backup(too_new)
+        bills = db.list_bills()
+        self.assertEqual(len(bills), 2)
+        months = sorted(str(row["bill_month"]) for row in bills)
+        self.assertEqual(months, ["2026-12", "2027-01"])
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(P1SafetyTests)

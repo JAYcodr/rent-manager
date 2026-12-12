@@ -161,9 +161,35 @@ def database_fingerprint(db_path: str) -> dict[str, Any]:
             "bill_total": round(bill_total, 2),
             "room_nos": room_nos,
             "bill_keys": bill_keys,
+            "content": _content_fingerprint(conn, tables),
         }
     finally:
         conn.close()
+
+
+def _table_rows(conn: sqlite3.Connection, table: str, tables: set[str]) -> tuple[tuple[Any, ...], ...]:
+    if table not in tables:
+        return ()
+    columns = [
+        str(row[1])
+        for row in conn.execute(f"PRAGMA table_info({table})")
+    ]
+    if not columns:
+        return ()
+    order = "id" if "id" in columns else columns[0]
+    selected = ", ".join(columns)
+    rows = conn.execute(
+        f"SELECT {selected} FROM {table} ORDER BY {order}"
+    ).fetchall()
+    return tuple(tuple(row) for row in rows)
+
+
+def _content_fingerprint(conn: sqlite3.Connection, tables: set[str]) -> tuple[Any, ...]:
+    """对照房源、账单、抄表、结算和支出的全部字段，避免只比合计。"""
+    return tuple(
+        _table_rows(conn, table, tables)
+        for table in ("rooms", "bills", "meter_readings", "settlements", "expenses", "charge_templates")
+    )
 
 
 def _fingerprints_match(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -175,6 +201,7 @@ def _fingerprints_match(left: dict[str, Any], right: dict[str, Any]) -> bool:
         "bill_total",
         "room_nos",
         "bill_keys",
+        "content",
     )
     return all(left.get(key) == right.get(key) for key in keys) and bool(
         left.get("ok") and right.get("ok")

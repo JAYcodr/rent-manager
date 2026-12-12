@@ -168,7 +168,9 @@ def list_rooms(status: str | None = None) -> list[dict]:
         return _fetch_all(conn, sql, tuple(params))
 
 
-def update_room(room_id: int, **fields: Any) -> bool:
+def update_room(
+    room_id: int, *, conn: sqlite3.Connection | None = None, **fields: Any
+) -> bool:
     """更新房源字段，返回是否命中记录。
 
     支持字段：room_no、tenant_name、phone、monthly_rent、deposit、
@@ -179,22 +181,27 @@ def update_room(room_id: int, **fields: Any) -> bool:
     changes = _norm_room_values(fields)
     if not changes:
         raise ValueError("没有需要更新的房源字段")
-    with get_connection() as conn:
-        if conn.execute("SELECT 1 FROM rooms WHERE id = ?", (room_id,)).fetchone() is None:
+    def _apply(active: sqlite3.Connection) -> bool:
+        if active.execute("SELECT 1 FROM rooms WHERE id = ?", (room_id,)).fetchone() is None:
             return False
         if "room_no" in changes:
-            duplicated = conn.execute(
+            duplicated = active.execute(
                 "SELECT 1 FROM rooms WHERE room_no = ? AND id <> ?",
                 (changes["room_no"], room_id),
             ).fetchone()
             if duplicated is not None:
                 raise ValueError(f"房号已存在：{changes['room_no']}")
         assignments = ", ".join(f"{column} = ?" for column in changes)
-        cursor = conn.execute(
+        cursor = active.execute(
             f"UPDATE rooms SET {assignments} WHERE id = ?",
             (*changes.values(), room_id),
         )
         return cursor.rowcount > 0
+
+    if conn is not None:
+        return _apply(conn)
+    with get_connection() as owned:
+        return _apply(owned)
 
 
 def room_history_counts(room_id: int) -> dict[str, int]:

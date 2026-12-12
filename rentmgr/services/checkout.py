@@ -15,8 +15,12 @@ from rentmgr.domain.money import calc_utility_fee, money_float, quantize_money, 
 from rentmgr.domain.norms import _norm_date, _norm_id, _norm_month
 from rentmgr.domain.rent import calculate_period_rent
 from rentmgr.repos.bills import list_bills
-from rentmgr.repos.meters import add_meter_reading, get_latest_utility_readings
-from rentmgr.repos.rooms import deactivate_room, get_room, update_room
+from rentmgr.repos.meters import (
+    _raise_if_meter_regression,
+    add_meter_reading,
+    get_latest_utility_readings,
+)
+from rentmgr.repos.rooms import get_room, update_room
 from rentmgr.services.billing import create_bill_with_optional_reading
 from rentmgr.services.payments import bill_outstanding
 
@@ -153,39 +157,41 @@ def checkout_room(
     )
     room = preview["room"]
     bill_id = None
-    if preview["create_final"]:
-        has_reading = any(
-            value is not None for value in (preview["water"], preview["electric"], preview["hot_water"])
-        )
-        _reading_id, bill_id = create_bill_with_optional_reading(
-            room_id=int(room["id"]),
-            bill_month=preview["checkout_date"][:7],
-            rent_amount=preview["rent_amount"],
-            water_usage=preview["water_usage"],
-            water_fee=preview["water_fee"],
-            electric_usage=preview["electric_usage"],
-            electric_fee=preview["electric_fee"],
-            hot_water_usage=preview["hot_water_usage"],
-            hot_water_fee=preview["hot_water_fee"],
-            other_fee=preview["fixed_fee"],
-            total_amount=preview["final_total"],
-            due_date=preview["checkout_date"],
-            reading_date=dt.date.today().isoformat() if has_reading else "",
-            prev_water_reading=preview["water_prev"],
-            prev_electric_reading=preview["electric_prev"],
-            current_water_reading=preview["water"],
-            current_electric_reading=preview["electric"],
-            prev_hot_water_reading=preview["hot_prev"],
-            current_hot_water_reading=preview["hot_water"],
-            rent_start_date=preview["rent_start"],
-            rent_end_date=preview["rent_end"],
-            rent_calc_note=preview["rent_calc_note"],
-            save_meter_reading=has_reading,
-            meter_notes="退租抄表",
-            extra_fee_note=str(room.get("fixed_fee_note") or ""),
-        )
     created = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_connection() as conn:
+        if preview["create_final"]:
+            has_reading = any(
+                value is not None
+                for value in (preview["water"], preview["electric"], preview["hot_water"])
+            )
+            _reading_id, bill_id = create_bill_with_optional_reading(
+                room_id=int(room["id"]),
+                bill_month=preview["checkout_date"][:7],
+                rent_amount=preview["rent_amount"],
+                water_usage=preview["water_usage"],
+                water_fee=preview["water_fee"],
+                electric_usage=preview["electric_usage"],
+                electric_fee=preview["electric_fee"],
+                hot_water_usage=preview["hot_water_usage"],
+                hot_water_fee=preview["hot_water_fee"],
+                other_fee=preview["fixed_fee"],
+                total_amount=preview["final_total"],
+                due_date=preview["checkout_date"],
+                reading_date=dt.date.today().isoformat() if has_reading else "",
+                prev_water_reading=preview["water_prev"],
+                prev_electric_reading=preview["electric_prev"],
+                current_water_reading=preview["water"],
+                current_electric_reading=preview["electric"],
+                prev_hot_water_reading=preview["hot_prev"],
+                current_hot_water_reading=preview["hot_water"],
+                rent_start_date=preview["rent_start"],
+                rent_end_date=preview["rent_end"],
+                rent_calc_note=preview["rent_calc_note"],
+                save_meter_reading=has_reading,
+                meter_notes="退租抄表",
+                extra_fee_note=str(room.get("fixed_fee_note") or ""),
+                conn=conn,
+            )
         cursor = conn.execute(
             """
             INSERT INTO settlements (
@@ -207,7 +213,7 @@ def checkout_room(
             ),
         )
         settlement_id = int(cursor.lastrowid)
-    deactivate_room(int(room["id"]))
+        update_room(int(room["id"]), status=ROOM_STATUS_VACANT, conn=conn)
     preview["settlement_id"] = settlement_id
     preview["final_bill_id"] = bill_id
     return preview
@@ -235,6 +241,29 @@ def move_in_tenant(
     if not name:
         raise ValueError("新租客姓名不能为空")
     start = _norm_date(start_date, "start_date", required=True)
+    water_reading = _reading(water, "水表底数")
+    electric_reading = _reading(electric, "电表底数")
+    hot_reading = _reading(hot_water, "热水表底数")
+    if any(value is not None for value in (water_reading, electric_reading, hot_reading)):
+        with get_connection() as conn:
+            _raise_if_meter_regression(
+                conn,
+                room_id=int(room["id"]),
+                record_date=dt.date.today().isoformat(),
+                water_reading=water_reading,
+                electric_reading=electric_reading,
+                hot_water_reading=hot_reading,
+            )
+    previous = {
+        "tenant_name": room.get("tenant_name") or "",
+        "phone": room.get("phone") or "",
+        "monthly_rent": room.get("monthly_rent") or 0,
+        "deposit": room.get("deposit") or 0,
+        "start_date": room.get("start_date") or "",
+        "end_date": room.get("end_date") or "",
+        "next_pay_date": room.get("next_pay_date") or "",
+        "status": room.get("status") or ROOM_STATUS_VACANT,
+    }
     update_room(
         int(room["id"]),
         tenant_name=name,
@@ -246,15 +275,19 @@ def move_in_tenant(
         next_pay_date=next_pay_date or start,
         status=ROOM_STATUS_RENTED,
     )
-    if any(value not in (None, "") for value in (water, electric, hot_water)):
-        add_meter_reading(
-            int(room["id"]),
-            dt.date.today().isoformat(),
-            _reading(water, "水表底数"),
-            _reading(electric, "电表底数"),
-            "新租客入住底数",
-            hot_water_reading=_reading(hot_water, "热水表底数"),
-        )
+    if any(value is not None for value in (water_reading, electric_reading, hot_reading)):
+        try:
+            add_meter_reading(
+                int(room["id"]),
+                dt.date.today().isoformat(),
+                water_reading,
+                electric_reading,
+                "新租客入住底数",
+                hot_water_reading=hot_reading,
+            )
+        except Exception:
+            update_room(int(room["id"]), **previous)
+            raise
     updated = get_room(int(room["id"])) or {}
     return updated
 

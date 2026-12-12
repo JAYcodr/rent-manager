@@ -88,6 +88,59 @@ class CheckoutTests(unittest.TestCase):
         old = [row for row in listed if int(row["id"]) == bill_id][0]
         self.assertEqual(old["tenant_name"], "旧租客")
 
+    def test_move_in_lower_reading_keeps_room_vacant(self) -> None:
+        room_id = db.add_room(
+            room_no="底-1",
+            tenant_name="旧租客",
+            monthly_rent=1500,
+            status=db.ROOM_STATUS_RENTED,
+            start_date="2026-01-01",
+        )
+        db.add_meter_reading(room_id, "2026-01-01", 20, 40, "底数")
+        db.checkout_room(room_id, self.today)
+        with self.assertRaises(ValueError):
+            db.move_in_tenant(
+                room_id,
+                "新租客",
+                monthly_rent=1600,
+                deposit=1600,
+                start_date=self.today,
+                water=10,
+                electric=40,
+            )
+        room = db.get_room(room_id) or {}
+        self.assertEqual(room["status"], db.ROOM_STATUS_VACANT)
+        self.assertNotEqual(room.get("tenant_name"), "新租客")
+
+    def test_checkout_rolls_back_when_vacate_fails(self) -> None:
+        room_id = db.add_room(
+            room_no="滚-1",
+            tenant_name="在住",
+            monthly_rent=2000,
+            deposit=2000,
+            status=db.ROOM_STATUS_RENTED,
+            start_date="2026-01-01",
+        )
+        before = len(db.list_bills(room_id=room_id))
+
+        def fail_vacate(*_args, **_kwargs):
+            raise RuntimeError("模拟停用失败")
+
+        from unittest import mock
+
+        with mock.patch("rentmgr.services.checkout.update_room", side_effect=fail_vacate):
+            with self.assertRaises(RuntimeError):
+                db.checkout_room(room_id, self.today)
+        room = db.get_room(room_id) or {}
+        self.assertEqual(room["status"], db.ROOM_STATUS_RENTED)
+        self.assertEqual(len(db.list_bills(room_id=room_id)), before)
+        conn = sqlite3.connect(db.DB_PATH)
+        try:
+            settlements = conn.execute("SELECT COUNT(*) FROM settlements").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(int(settlements), 0)
+
     def test_batch_bill_matches_existing_formula(self) -> None:
         room_id = db.add_room(
             room_no="批-1",
