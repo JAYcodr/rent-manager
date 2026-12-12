@@ -1,4 +1,7 @@
-"""本地租房管理软件 V1.0 —— SQLite 数据库访问层。
+"""本地租房管理软件 V1.0 —— SQLite 数据库访问层（兼容门面）。
+
+阶段 B1 起：连接 / 锁 / schema / 备份实现位于 ``rentmgr.db``；
+本模块保持原有公开 API 与 ``DB_PATH`` 赋值语义，供 main / 测试 / PyInstaller 使用。
 
 技术约束
 --------
@@ -30,16 +33,13 @@ import os
 import re
 import sqlite3
 import sys
-from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # 常量与路径
 # ---------------------------------------------------------------------------
 
-DB_FILENAME = "rent.db"
-LOCK_FILENAME = "rent.db.lock"
 _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
 
@@ -47,36 +47,56 @@ _ISO_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
 MONEY_CENT = Decimal("0.01")
 MONEY_ROUNDING = ROUND_HALF_UP
 
-# 写冲突等待（毫秒）。桌面单用户场景下配合单实例锁与 BEGIN IMMEDIATE。
-_BUSY_TIMEOUT_MS = 10_000
-
 # 崩溃演练钩子：仅测试注入。生产默认 None，不得改变金额计算。
 _CRASH_HOOK: Callable[[str], None] | None = None
 
 
-class SchemaTooNewError(RuntimeError):
-    """数据库 user_version 高于当前程序支持版本；拒绝打开，绝不降级改写。"""
-
-
-class DatabaseIntegrityError(RuntimeError):
-    """PRAGMA quick_check 失败；提示备份，不自动覆盖原库。"""
-
-
-class InstanceLockError(RuntimeError):
-    """无法获取单实例锁（另一进程正在使用同一目录下的库）。"""
-
-
-def _application_dir() -> str:
-    """返回数据文件所在目录：源码运行时是项目目录，打包后是 exe 目录。"""
-    if getattr(sys, "frozen", False):
-        executable = getattr(sys, "executable", "")
-        if executable:
-            return os.path.dirname(os.path.abspath(executable))
-    return os.path.dirname(os.path.abspath(__file__))
-
-
-APP_DIR = _application_dir()
-DB_PATH = os.path.join(APP_DIR, DB_FILENAME)
+from rentmgr.db.backup import (
+    assert_database_integrity,
+    find_recent_backups,
+    _backup_db_before_upgrade,
+    _format_backup_hint,
+    _quick_check_ok,
+    _unique_backup_path,
+)
+from rentmgr.db.connection import get_connection, init_db
+from rentmgr.db.connection_paths import (
+    APP_DIR,
+    DB_FILENAME,
+    LOCK_FILENAME,
+    _BUSY_TIMEOUT_MS,
+    _DEFAULT_DB_PATH,
+    _application_dir,
+    _lock_path_for_db,
+    _resolve_db_path,
+)
+from rentmgr.db.errors import (
+    DatabaseIntegrityError,
+    InstanceLockError,
+    SchemaTooNewError,
+)
+from rentmgr.db.lock import InstanceLock, acquire_instance_lock
+from rentmgr.db.schema import (
+    _BILL_COLUMNS,
+    _BILL_FEE_COLUMNS,
+    _BILL_READING_COLUMNS,
+    _BILL_V2_COLUMNS,
+    _BILL_V3_COLUMNS,
+    _METER_COLUMNS,
+    _METER_V3_COLUMNS,
+    _ROOM_COLUMNS,
+    _ROOM_DATE_COLUMNS,
+    _ROOM_MONEY_COLUMNS,
+    _ROOM_V3_COLUMNS,
+    _SCHEMA_SQL,
+    _SCHEMA_VERSION,
+    _assert_schema_version_supported,
+    _create_schema,
+    _ensure_columns,
+    _meter_readings_needs_nullable_rebuild,
+    _rebuild_meter_readings_nullable,
+    _recover_interrupted_meter_rebuild,
+)
 
 
 def _crash_point(name: str) -> None:
@@ -85,6 +105,15 @@ def _crash_point(name: str) -> None:
     if hook is not None:
         hook(name)
 
+
+# 门面可变路径：测试 ``db.DB_PATH = ...`` 必须继续生效。
+DB_PATH = _DEFAULT_DB_PATH
+
+# ``python database.py`` 自检时模块名是 __main__；注册别名避免 rentmgr
+# 内 ``import database`` / 读 DB_PATH 时加载出第二份模块。
+if __name__ == "__main__":
+    sys.modules.setdefault("database", sys.modules[__name__])
+
 ROOM_STATUS_RENTED = "在租"
 ROOM_STATUS_VACANT = "空置"
 ROOM_STATUSES = (ROOM_STATUS_RENTED, ROOM_STATUS_VACANT)
@@ -92,656 +121,6 @@ ROOM_STATUSES = (ROOM_STATUS_RENTED, ROOM_STATUS_VACANT)
 BILL_STATUS_UNPAID = "未收"
 BILL_STATUS_PAID = "已收"
 BILL_STATUSES = (BILL_STATUS_UNPAID, BILL_STATUS_PAID)
-
-_SCHEMA_VERSION = 4
-
-_ROOM_COLUMNS = (
-    "room_no",
-    "tenant_name",
-    "phone",
-    "monthly_rent",
-    "deposit",
-    "water_price",
-    "electric_price",
-    "hot_water_price",
-    "fixed_fee",
-    "start_date",
-    "end_date",
-    "next_pay_date",
-    "status",
-    "notes",
-)
-
-_ROOM_MONEY_COLUMNS = (
-    "monthly_rent",
-    "deposit",
-    "water_price",
-    "electric_price",
-    "hot_water_price",
-    "fixed_fee",
-)
-
-_ROOM_DATE_COLUMNS = ("start_date", "end_date", "next_pay_date")
-
-_METER_COLUMNS = (
-    "record_date",
-    "water_reading",
-    "electric_reading",
-    "hot_water_reading",
-    "notes",
-)
-
-_BILL_COLUMNS = (
-    "bill_month",
-    "rent_amount",
-    "water_usage",
-    "water_fee",
-    "electric_usage",
-    "electric_fee",
-    "hot_water_usage",
-    "hot_water_fee",
-    "other_fee",
-    "total_amount",
-    "due_date",
-    "status",
-    "paid_date",
-    "reading_date",
-    "prev_water_reading",
-    "prev_electric_reading",
-    "current_water_reading",
-    "current_electric_reading",
-    "prev_hot_water_reading",
-    "current_hot_water_reading",
-    "rent_start_date",
-    "rent_end_date",
-    "rent_calc_note",
-)
-
-_BILL_READING_COLUMNS = (
-    "prev_water_reading",
-    "prev_electric_reading",
-    "current_water_reading",
-    "current_electric_reading",
-    "prev_hot_water_reading",
-    "current_hot_water_reading",
-)
-
-# V2 为账单增加出账时的水电读数快照，便于随时还原微信对账文本。
-_BILL_V2_COLUMNS = (
-    ("reading_date", "TEXT NOT NULL DEFAULT ''"),
-    ("prev_water_reading", "REAL"),
-    ("prev_electric_reading", "REAL"),
-    ("current_water_reading", "REAL"),
-    ("current_electric_reading", "REAL"),
-)
-
-# V3 增加热水计费与租金结算周期字段。
-_ROOM_V3_COLUMNS = (
-    ("hot_water_price", "REAL NOT NULL DEFAULT 0"),
-)
-
-_METER_V3_COLUMNS = (
-    ("hot_water_reading", "REAL"),
-)
-
-_BILL_V3_COLUMNS = (
-    ("hot_water_usage", "REAL NOT NULL DEFAULT 0"),
-    ("hot_water_fee", "REAL NOT NULL DEFAULT 0"),
-    ("prev_hot_water_reading", "REAL"),
-    ("current_hot_water_reading", "REAL"),
-    ("rent_start_date", "TEXT NOT NULL DEFAULT ''"),
-    ("rent_end_date", "TEXT NOT NULL DEFAULT ''"),
-    ("rent_calc_note", "TEXT NOT NULL DEFAULT ''"),
-)
-
-_BILL_FEE_COLUMNS = (
-    "rent_amount",
-    "water_fee",
-    "electric_fee",
-    "hot_water_fee",
-    "other_fee",
-)
-
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS rooms (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    room_no       TEXT    NOT NULL UNIQUE,
-    tenant_name   TEXT    NOT NULL DEFAULT '',
-    phone         TEXT    NOT NULL DEFAULT '',
-    monthly_rent  REAL    NOT NULL DEFAULT 0,
-    deposit       REAL    NOT NULL DEFAULT 0,
-    water_price   REAL    NOT NULL DEFAULT 0,
-    electric_price REAL   NOT NULL DEFAULT 0,
-    hot_water_price REAL  NOT NULL DEFAULT 0,
-    fixed_fee     REAL    NOT NULL DEFAULT 0,
-    start_date    TEXT    NOT NULL DEFAULT '',
-    end_date      TEXT    NOT NULL DEFAULT '',
-    next_pay_date TEXT    NOT NULL DEFAULT '',
-    status        TEXT    NOT NULL DEFAULT '在租'
-                          CHECK (status IN ('在租', '空置')),
-    notes         TEXT    NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS meter_readings (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    room_id          INTEGER NOT NULL,
-    record_date      TEXT    NOT NULL,
-    water_reading    REAL,
-    electric_reading REAL,
-    hot_water_reading REAL,
-    notes            TEXT    NOT NULL DEFAULT '',
-    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS bills (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    room_id        INTEGER NOT NULL,
-    bill_month     TEXT    NOT NULL,
-    rent_amount    REAL    NOT NULL DEFAULT 0,
-    water_usage    REAL    NOT NULL DEFAULT 0,
-    water_fee      REAL    NOT NULL DEFAULT 0,
-    electric_usage REAL    NOT NULL DEFAULT 0,
-    electric_fee   REAL    NOT NULL DEFAULT 0,
-    hot_water_usage REAL   NOT NULL DEFAULT 0,
-    hot_water_fee  REAL    NOT NULL DEFAULT 0,
-    other_fee      REAL    NOT NULL DEFAULT 0,
-    total_amount   REAL    NOT NULL DEFAULT 0,
-    due_date       TEXT    NOT NULL DEFAULT '',
-    status         TEXT    NOT NULL DEFAULT '未收'
-                           CHECK (status IN ('未收', '已收')),
-    paid_date      TEXT    NOT NULL DEFAULT '',
-    reading_date   TEXT    NOT NULL DEFAULT '',
-    prev_water_reading     REAL,
-    prev_electric_reading  REAL,
-    current_water_reading  REAL,
-    current_electric_reading REAL,
-    prev_hot_water_reading REAL,
-    current_hot_water_reading REAL,
-    rent_start_date TEXT   NOT NULL DEFAULT '',
-    rent_end_date   TEXT   NOT NULL DEFAULT '',
-    rent_calc_note  TEXT   NOT NULL DEFAULT '',
-    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE,
-    UNIQUE (room_id, bill_month)
-);
-
-CREATE INDEX IF NOT EXISTS idx_rooms_status_pay
-    ON rooms (status, next_pay_date);
-CREATE INDEX IF NOT EXISTS idx_rooms_status_end
-    ON rooms (status, end_date);
-CREATE INDEX IF NOT EXISTS idx_meter_room_date
-    ON meter_readings (room_id, record_date DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_bills_status_due
-    ON bills (status, due_date);
-"""
-
-
-# ---------------------------------------------------------------------------
-# 连接与建表
-# ---------------------------------------------------------------------------
-
-
-def _resolve_db_path(db_path: str | os.PathLike[str] | None = None) -> str:
-    """返回数据库文件的绝对路径，并确保其所在目录存在。"""
-    path = os.path.abspath(os.path.expanduser(os.fspath(db_path or DB_PATH)))
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    return path
-
-
-def _lock_path_for_db(db_path: str | os.PathLike[str] | None = None) -> str:
-    """单实例锁文件与 rent.db 同目录，文件名为 rent.db.lock。"""
-    path = _resolve_db_path(db_path)
-    return os.path.join(os.path.dirname(path), LOCK_FILENAME)
-
-
-def find_recent_backups(
-    db_path: str | os.PathLike[str] | None = None,
-    *,
-    limit: int = 5,
-) -> list[str]:
-    """列出与库同目录、名称含 .bak 的最近备份（按修改时间新→旧）。"""
-    path = _resolve_db_path(db_path)
-    directory = os.path.dirname(path) or "."
-    base = os.path.basename(path)
-    if not os.path.isdir(directory):
-        return []
-    candidates: list[str] = []
-    try:
-        names = os.listdir(directory)
-    except OSError:
-        return []
-    for name in names:
-        if ".bak" not in name:
-            continue
-        if not (name == f"{base}.bak" or name.startswith(f"{base}.")):
-            continue
-        full = os.path.join(directory, name)
-        if os.path.isfile(full):
-            candidates.append(full)
-    candidates.sort(key=lambda item: os.path.getmtime(item), reverse=True)
-    if limit <= 0:
-        return candidates
-    return candidates[:limit]
-
-
-def _format_backup_hint(db_path: str) -> str:
-    backups = find_recent_backups(db_path, limit=3)
-    if not backups:
-        return (
-            "未在程序目录找到 .bak 备份。"
-            "若你曾手动复制过 rent.db，请用那份副本替换（先关程序，勿自动覆盖）。"
-        )
-    lines = ["最近备份（请关闭程序后手动复制替换 rent.db，程序不会自动覆盖）："]
-    for item in backups:
-        lines.append(f"  - {os.path.basename(item)}")
-    return "\n".join(lines)
-
-
-def _assert_schema_version_supported(version: int) -> None:
-    """user_version 高于本程序时必须拒绝打开，禁止静默降级或改写。"""
-    if version > _SCHEMA_VERSION:
-        raise SchemaTooNewError(
-            "数据库结构版本过新，当前程序无法安全打开。\n"
-            f"数据库版本：{version}；本程序支持到：{_SCHEMA_VERSION}。\n"
-            "请改用较新版本的「租房管家」打开该库。\n"
-            "若需用本旧版程序：请关闭后手动用升级前的 .bak 替换 rent.db"
-            "（不会自动覆盖原库）。"
-        )
-
-
-def _recover_interrupted_meter_rebuild(conn: sqlite3.Connection) -> None:
-    """迁移中途崩溃后的安全回退/续跑：整理半截的 meter_readings 重建。"""
-    tables = {
-        str(row[0])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'"
-        )
-    }
-    has_main = "meter_readings" in tables
-    has_temp = "_meter_readings_v4" in tables
-    if has_main and has_temp:
-        # 上一轮在 DROP 前崩溃：丢掉半截临时表，下次重建即可。
-        conn.execute("DROP TABLE IF EXISTS _meter_readings_v4")
-    elif (not has_main) and has_temp:
-        # 上一轮在 DROP 后、RENAME 前崩溃：把临时表扶正，避免库不可用。
-        conn.execute(
-            "ALTER TABLE _meter_readings_v4 RENAME TO meter_readings"
-        )
-
-
-def _quick_check_ok(conn: sqlite3.Connection) -> tuple[bool, str]:
-    """运行 PRAGMA quick_check；返回 (是否通过, 原始结果文本)。"""
-    try:
-        rows = conn.execute("PRAGMA quick_check").fetchall()
-    except sqlite3.Error as exc:
-        return False, str(exc)
-    if not rows:
-        return False, "quick_check 无结果"
-    texts = [str(row[0]) for row in rows]
-    if len(texts) == 1 and texts[0].lower() == "ok":
-        return True, texts[0]
-    return False, "; ".join(texts)
-
-
-def assert_database_integrity(
-    conn: sqlite3.Connection,
-    db_path: str | os.PathLike[str] | None = None,
-) -> None:
-    """启动完整性检查；失败时提示最近 .bak，绝不自动覆盖原库。"""
-    ok, detail = _quick_check_ok(conn)
-    if ok:
-        return
-    path = _resolve_db_path(db_path)
-    raise DatabaseIntegrityError(
-        "数据库完整性检查失败，当前 rent.db 可能已损坏。\n"
-        f"检查结果：{detail}\n"
-        "请勿继续写入。程序不会自动覆盖原库。\n"
-        f"{_format_backup_hint(path)}"
-    )
-
-
-class InstanceLock:
-    """进程级单实例锁（OS 文件锁）。
-
-    崩溃后操作系统会释放锁，因此锁文件残留不会永久挡启动；
-    新进程仍可抢到锁。仅当另一存活实例持有锁时才拒绝启动。
-    """
-
-    def __init__(self, lock_path: str) -> None:
-        self.lock_path = lock_path
-        self._handle: Any = None
-
-    @property
-    def acquired(self) -> bool:
-        return self._handle is not None
-
-    def acquire(self) -> None:
-        if self._handle is not None:
-            return
-        parent = os.path.dirname(self.lock_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        handle = open(self.lock_path, "a+b")
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                handle.seek(0, os.SEEK_END)
-                if handle.tell() < 1:
-                    handle.write(b"\0")
-                    handle.flush()
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            try:
-                handle.close()
-            except OSError:
-                pass
-            raise InstanceLockError(
-                "检测到已有「租房管家」正在使用同一目录下的数据。\n"
-                "请先关闭另一个窗口，再重新打开，避免同时改同一份 rent.db。\n"
-                "若确认没有其他窗口在运行（例如上次异常退出），"
-                "直接再试一次即可；锁由系统在进程结束后自动释放，"
-                f"一般无需手动删除 {LOCK_FILENAME}。"
-            ) from exc
-
-        try:
-            handle.seek(0)
-            handle.truncate()
-            handle.write(f"{os.getpid()}\n".encode("ascii", errors="replace"))
-            handle.flush()
-        except OSError:
-            # PID 仅作提示；锁本身已拿到。
-            pass
-        self._handle = handle
-
-    def release(self) -> None:
-        handle = self._handle
-        if handle is None:
-            return
-        self._handle = None
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                try:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-            else:
-                import fcntl
-
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
-        finally:
-            try:
-                handle.close()
-            except OSError:
-                pass
-            try:
-                os.remove(self.lock_path)
-            except OSError:
-                # Windows 上偶发占用或残留；不影响下次启动（靠 OS 锁判定）。
-                pass
-
-    def __enter__(self) -> "InstanceLock":
-        self.acquire()
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.release()
-
-
-def acquire_instance_lock(
-    db_path: str | os.PathLike[str] | None = None,
-) -> InstanceLock:
-    """获取与数据库同目录的单实例锁；失败抛 InstanceLockError。"""
-    lock = InstanceLock(_lock_path_for_db(db_path))
-    lock.acquire()
-    return lock
-
-
-def _ensure_columns(
-    conn: sqlite3.Connection,
-    table: str,
-    columns: tuple[tuple[str, str], ...],
-) -> None:
-    """用 PRAGMA table_info 检查后补齐旧库缺失列，避免重复 ALTER。"""
-    existing = {
-        row["name"] for row in conn.execute(f"PRAGMA table_info({table})")
-    }
-    for column, column_type in columns:
-        if column not in existing:
-            conn.execute(
-                f"ALTER TABLE {table} ADD COLUMN {column} {column_type}"
-            )
-            existing.add(column)
-
-
-def _meter_readings_needs_nullable_rebuild(
-    conn: sqlite3.Connection,
-) -> bool:
-    """V4：旧表三项读数如果仍为 NOT NULL 或带默认值，则需要重建。"""
-    info = {
-        row["name"]: row
-        for row in conn.execute("PRAGMA table_info(meter_readings)")
-    }
-    for column in (
-        "water_reading",
-        "electric_reading",
-        "hot_water_reading",
-    ):
-        row = info.get(column)
-        if row is None:
-            return True
-        if int(row["notnull"]) != 0 or row["dflt_value"] is not None:
-            return True
-    return False
-
-
-def _rebuild_meter_readings_nullable(conn: sqlite3.Connection) -> None:
-    """V4：重建 meter_readings，使三项读数允许 NULL，并保留数据/索引。"""
-    index_sqls = [
-        row["sql"]
-        for row in conn.execute(
-            """
-            SELECT sql FROM sqlite_master
-            WHERE type = 'index'
-              AND tbl_name = 'meter_readings'
-              AND sql IS NOT NULL
-            """
-        )
-    ]
-
-    conn.execute("DROP TABLE IF EXISTS _meter_readings_v4")
-    conn.execute(
-        """
-        CREATE TABLE _meter_readings_v4 (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            room_id           INTEGER NOT NULL,
-            record_date       TEXT    NOT NULL,
-            water_reading     REAL,
-            electric_reading  REAL,
-            hot_water_reading REAL,
-            notes             TEXT    NOT NULL DEFAULT '',
-            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO _meter_readings_v4 (
-            id, room_id, record_date, water_reading,
-            electric_reading, hot_water_reading, notes
-        )
-        SELECT id, room_id, record_date, water_reading,
-               electric_reading, hot_water_reading, notes
-        FROM meter_readings
-        """
-    )
-    # 崩溃演练点：复制完成、尚未替换主表。强杀后重启应能安全续跑或靠 .bak 恢复。
-    _crash_point("before_meter_rebuild_swap")
-    conn.execute("DROP TABLE meter_readings")
-    _crash_point("after_meter_rebuild_drop")
-    conn.execute(
-        "ALTER TABLE _meter_readings_v4 RENAME TO meter_readings"
-    )
-    for sql in index_sqls:
-        if sql:
-            conn.execute(sql)
-
-
-def _unique_backup_path(db_path: str, from_version: int) -> str:
-    """生成不冲突的备份路径（含微秒；若仍冲突则追加序号）。"""
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    base = (
-        f"{db_path}.pre-v{_SCHEMA_VERSION}-from-v{from_version}-{stamp}.bak"
-    )
-    if not os.path.exists(base):
-        return base
-    index = 1
-    while True:
-        candidate = f"{base}.{index}"
-        if not os.path.exists(candidate):
-            return candidate
-        index += 1
-
-
-def _backup_db_before_upgrade(db_path: str, from_version: int) -> str | None:
-    """升级前用 sqlite3 在线 backup API 完整备份（含 WAL 可见内容）。
-
-    失败时返回 None（不阻断升级）。不再使用 shutil.copy2，避免漏 -wal/-shm
-    以及同秒覆写。
-    """
-    if from_version <= 0 or not os.path.isfile(db_path):
-        return None
-    backup_path = _unique_backup_path(db_path, from_version)
-    source: sqlite3.Connection | None = None
-    destination: sqlite3.Connection | None = None
-    try:
-        source = sqlite3.connect(db_path)
-        destination = sqlite3.connect(backup_path)
-        source.backup(destination)
-    except (OSError, sqlite3.Error):
-        if destination is not None:
-            try:
-                destination.close()
-            except sqlite3.Error:
-                pass
-            destination = None
-        if os.path.isfile(backup_path):
-            try:
-                os.remove(backup_path)
-            except OSError:
-                pass
-        return None
-    finally:
-        if destination is not None:
-            try:
-                destination.close()
-            except sqlite3.Error:
-                pass
-        if source is not None:
-            try:
-                source.close()
-            except sqlite3.Error:
-                pass
-    return backup_path
-
-
-def _create_schema(conn: sqlite3.Connection) -> None:
-    """按需创建/升级数据库结构；用 PRAGMA user_version 记录结构版本。"""
-    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    _assert_schema_version_supported(version)
-    if version == _SCHEMA_VERSION:
-        return
-    if version > _SCHEMA_VERSION:
-        # 防御：_assert 已抛错；此处不再改写。
-        return
-
-    _recover_interrupted_meter_rebuild(conn)
-    _crash_point("before_schema_upgrade")
-
-    conn.executescript(_SCHEMA_SQL)
-
-    # 兼容 V1：补充 V2 的账单出账读数快照字段。
-    _ensure_columns(conn, "bills", _BILL_V2_COLUMNS)
-    # 兼容 V2：补充 V3 的热水计费与租金结算字段。
-    _ensure_columns(conn, "rooms", _ROOM_V3_COLUMNS)
-    _ensure_columns(conn, "meter_readings", _METER_V3_COLUMNS)
-    _ensure_columns(conn, "bills", _BILL_V3_COLUMNS)
-
-    # 兼容 V3：三项抄表读数改为可 NULL，重建表并保留历史与索引。
-    if _meter_readings_needs_nullable_rebuild(conn):
-        _rebuild_meter_readings_nullable(conn)
-
-    conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-    conn.commit()
-
-
-@contextmanager
-def get_connection(
-    db_path: str | os.PathLike[str] | None = None,
-) -> Iterator[sqlite3.Connection]:
-    """获取一个自动提交 / 回滚的数据库连接上下文。
-
-    写事务使用 ``isolation_level="IMMEDIATE"``（即 BEGIN IMMEDIATE），
-    配合 ``busy_timeout``，降低多连接同时写入时的损坏/交错风险。
-
-    一般业务代码不需要直接使用它；需要把多步写操作放进同一事务时可以用::
-
-        with get_connection() as conn:
-            conn.execute(...)
-            conn.execute(...)
-    """
-    path = _resolve_db_path(db_path)
-    # IMMEDIATE：一有写操作即抢 RESERVED 锁，避免多写者交错半截事务。
-    conn = sqlite3.connect(path, isolation_level="IMMEDIATE")
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
-    try:
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        _assert_schema_version_supported(version)
-        if 0 < version < _SCHEMA_VERSION:
-            # 红线：结构升级前先完整备份。backup API 另开源连接读取，
-            # 不依赖 shutil，也不在每次普通访问时额外 peek 建连。
-            _backup_db_before_upgrade(path, version)
-        _create_schema(conn)
-        yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def init_db(db_path: str | os.PathLike[str] | None = None) -> str:
-    """初始化数据库（不存在则创建；含版本校验与 quick_check），返回绝对路径。"""
-    path = _resolve_db_path(db_path)
-    try:
-        with get_connection(path) as conn:
-            assert_database_integrity(conn, path)
-    except (SchemaTooNewError, DatabaseIntegrityError):
-        raise
-    except sqlite3.Error as exc:
-        # 文件头损坏等会导致无法执行 PRAGMA；同样给出 .bak 指引，不自动覆盖。
-        raise DatabaseIntegrityError(
-            "无法打开或校验数据库，当前 rent.db 可能已损坏。\n"
-            f"错误：{exc}\n"
-            "请勿继续写入。程序不会自动覆盖原库。\n"
-            f"{_format_backup_hint(path)}"
-        ) from exc
-    return path
 
 
 # ---------------------------------------------------------------------------

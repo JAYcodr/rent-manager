@@ -112,7 +112,7 @@ jobs:
             python test_gui_billing_flow.py
           fi
 
-      # 阶段 A：金标准特征化快照（只新增 tests/，不改业务源码）。
+      # 阶段 A：金标准特征化快照。
       - name: Run characterization golden snapshots
         shell: bash
         run: |
@@ -121,3 +121,55 @@ jobs:
           else
             python tests/test_characterization_golden.py
           fi
+
+      - name: Import rentmgr facade smoke
+        shell: bash
+        run: |
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 4; print('rentmgr OK', database.DB_FILENAME)"
+
+  # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
+  pyinstaller-smoke:
+    name: pyinstaller-smoke (windows)
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        working-directory: 租房管家_源代码与程序包_2026-12-12/源代码
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+      - name: Build with collect-submodules rentmgr
+        run: >
+          python -m PyInstaller
+          --noconfirm --clean --onedir --windowed
+          --name "租房管家_文件夹版"
+          --collect-submodules rentmgr
+          main.py
+      - name: Assert rentmgr packaged
+        shell: bash
+        run: |
+          # 纯 Python 包通常打进 PYZ，不会在 dist 下留下 rentmgr/ 目录名；
+          # 以 Analysis xref/toc 是否收录 rentmgr 为准，并确认 exe 存在。
+          test -f "dist/租房管家_文件夹版/租房管家_文件夹版.exe" \
+            || test -f "dist/租房管家_文件夹版/租房管家.exe"
+          xref=$(find build -name 'xref-*.html' | head -n 1)
+          toc=$(find build -name 'Analysis-*.toc' | head -n 1)
+          echo "xref=$xref toc=$toc"
+          if [ -n "$xref" ] && grep -q rentmgr "$xref"; then
+            echo "rentmgr found in xref"
+          elif [ -n "$toc" ] && grep -q rentmgr "$toc"; then
+            echo "rentmgr found in Analysis toc"
+          else
+            echo "rentmgr missing from PyInstaller analysis" >&2
+            ls -la build || true
+            exit 1
+          fi
+          python -c "from PyInstaller.utils.hooks import collect_submodules; m=collect_submodules('rentmgr'); print(m); assert m"
