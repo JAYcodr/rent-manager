@@ -822,15 +822,29 @@ def export_bill_print_html(
 
     status = str(bill.get("status") or db.BILL_STATUS_UNPAID).strip()
     is_paid = status == db.BILL_STATUS_PAID
+    paid_date = str(bill.get("paid_date") or "").strip() or "未填写"
+    outstanding = db.bill_outstanding(bill)
     if is_paid:
-        paid_date = str(bill.get("paid_date") or "").strip() or "未填写"
         payment_text = f"收款状态：已收（实收日期：{paid_date}）"
         status_class = "paid"
         pay_hint = "本结算单对应款项已结清，请收款人签章确认。"
+    elif status == db.BILL_STATUS_PARTIAL:
+        payment_text = (
+            f"收款状态：部分收（已收 {_money(bill.get('paid_amount'))}，"
+            f"尚欠 {_money(outstanding)}，实收日期：{paid_date}）"
+        )
+        status_class = "unpaid"
+        pay_hint = "款项尚未收齐，请收款后在下方签章区签字或盖章。"
     else:
-        payment_text = f"收款状态：{status}"
+        payment_text = f"收款状态：{status}（尚欠 {_money(outstanding)}）"
         status_class = "unpaid"
         pay_hint = "请收款后在下方签章区签字或盖章，并妥善留存。"
+    waived = float(bill.get("waive_amount") or 0)
+    if waived > 0:
+        payment_text += f"；抹零 {_money(waived)}，不改房租和水电分项"
+    method = str(bill.get("payment_method") or "").strip()
+    if method:
+        payment_text += f"；收款方式：{method}"
 
     fee_rows = [
         (

@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 6
+_SCHEMA_VERSION = 7
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -84,6 +84,11 @@ _BILL_COLUMNS = (
     "rent_end_date",
     "rent_calc_note",
     "tenant_name",
+    "paid_amount",
+    "waive_amount",
+    "payment_method",
+    "pay_advanced",
+    "pay_advance_from",
 )
 
 _BILL_READING_COLUMNS = (
@@ -190,7 +195,7 @@ CREATE TABLE IF NOT EXISTS bills (
     total_amount   REAL    NOT NULL DEFAULT 0,
     due_date       TEXT    NOT NULL DEFAULT '',
     status         TEXT    NOT NULL DEFAULT '未收'
-                           CHECK (status IN ('未收', '已收')),
+                           CHECK (status IN ('未收', '部分收', '已收')),
     paid_date      TEXT    NOT NULL DEFAULT '',
     reading_date   TEXT    NOT NULL DEFAULT '',
     prev_water_reading     REAL,
@@ -203,6 +208,11 @@ CREATE TABLE IF NOT EXISTS bills (
     rent_end_date   TEXT   NOT NULL DEFAULT '',
     rent_calc_note  TEXT   NOT NULL DEFAULT '',
     tenant_name     TEXT   NOT NULL DEFAULT '',
+    paid_amount     REAL   NOT NULL DEFAULT 0,
+    waive_amount    REAL   NOT NULL DEFAULT 0,
+    payment_method  TEXT   NOT NULL DEFAULT '',
+    pay_advanced    INTEGER NOT NULL DEFAULT 0,
+    pay_advance_from TEXT  NOT NULL DEFAULT '',
     FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
 );
 
@@ -409,11 +419,13 @@ def _recover_interrupted_bill_rebuild(conn: sqlite3.Connection) -> None:
         )
     }
     has_main = "bills" in tables
-    has_temp = "_bills_v6" in tables
-    if has_main and has_temp:
-        conn.execute("DROP TABLE IF EXISTS _bills_v6")
-    elif (not has_main) and has_temp:
-        conn.execute("ALTER TABLE _bills_v6 RENAME TO bills")
+    for temp in ("_bills_v6", "_bills_v7"):
+        has_temp = temp in tables
+        if has_main and has_temp:
+            conn.execute(f"DROP TABLE IF EXISTS {temp}")
+        elif (not has_main) and has_temp:
+            conn.execute(f"ALTER TABLE {temp} RENAME TO bills")
+            has_main = True
 
 
 def _bills_needs_v6_rebuild(conn: sqlite3.Connection) -> bool:
@@ -506,6 +518,126 @@ def _rebuild_bills_v6(conn: sqlite3.Connection) -> None:
     )
 
 
+def _bills_needs_v7_rebuild(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bills'"
+    ).fetchone()
+    if row is None:
+        return False
+    sql = str(row[0] or "")
+    columns = {
+        item["name"] for item in conn.execute("PRAGMA table_info(bills)")
+    }
+    if "paid_amount" not in columns or "waive_amount" not in columns:
+        return True
+    if "payment_method" not in columns or "pay_advance_from" not in columns:
+        return True
+    return "部分收" not in sql
+
+
+def _rebuild_bills_v7(conn: sqlite3.Connection) -> None:
+    """V7：允许部分收，并记下累计已收、抹零、收款方式。应收金额原样拷贝。"""
+    columns = {
+        item["name"] for item in conn.execute("PRAGMA table_info(bills)")
+    }
+    has_paid = "paid_amount" in columns
+    has_waive = "waive_amount" in columns
+    has_method = "payment_method" in columns
+    has_flag = "pay_advanced" in columns
+    has_from = "pay_advance_from" in columns
+    paid_expr = (
+        "b.paid_amount"
+        if has_paid
+        else "CASE WHEN b.status = '已收' THEN b.total_amount ELSE 0 END"
+    )
+    waive_expr = "b.waive_amount" if has_waive else "0"
+    method_expr = "b.payment_method" if has_method else "''"
+    flag_expr = "b.pay_advanced" if has_flag else "0"
+    from_expr = "b.pay_advance_from" if has_from else "''"
+    tenant_expr = (
+        "b.tenant_name" if "tenant_name" in columns else "COALESCE(r.tenant_name, '')"
+    )
+
+    conn.execute("DROP TABLE IF EXISTS _bills_v7")
+    conn.execute(
+        """
+        CREATE TABLE _bills_v7 (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_id        INTEGER NOT NULL,
+            bill_month     TEXT    NOT NULL,
+            rent_amount    REAL    NOT NULL DEFAULT 0,
+            water_usage    REAL    NOT NULL DEFAULT 0,
+            water_fee      REAL    NOT NULL DEFAULT 0,
+            electric_usage REAL    NOT NULL DEFAULT 0,
+            electric_fee   REAL    NOT NULL DEFAULT 0,
+            hot_water_usage REAL   NOT NULL DEFAULT 0,
+            hot_water_fee  REAL    NOT NULL DEFAULT 0,
+            other_fee      REAL    NOT NULL DEFAULT 0,
+            total_amount   REAL    NOT NULL DEFAULT 0,
+            due_date       TEXT    NOT NULL DEFAULT '',
+            status         TEXT    NOT NULL DEFAULT '未收'
+                                   CHECK (status IN ('未收', '部分收', '已收')),
+            paid_date      TEXT    NOT NULL DEFAULT '',
+            reading_date   TEXT    NOT NULL DEFAULT '',
+            prev_water_reading     REAL,
+            prev_electric_reading  REAL,
+            current_water_reading  REAL,
+            current_electric_reading REAL,
+            prev_hot_water_reading REAL,
+            current_hot_water_reading REAL,
+            rent_start_date TEXT   NOT NULL DEFAULT '',
+            rent_end_date   TEXT   NOT NULL DEFAULT '',
+            rent_calc_note  TEXT   NOT NULL DEFAULT '',
+            tenant_name     TEXT   NOT NULL DEFAULT '',
+            paid_amount     REAL   NOT NULL DEFAULT 0,
+            waive_amount    REAL   NOT NULL DEFAULT 0,
+            payment_method  TEXT   NOT NULL DEFAULT '',
+            pay_advanced    INTEGER NOT NULL DEFAULT 0,
+            pay_advance_from TEXT  NOT NULL DEFAULT '',
+            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO _bills_v7 (
+            id, room_id, bill_month, rent_amount, water_usage, water_fee,
+            electric_usage, electric_fee, hot_water_usage, hot_water_fee,
+            other_fee, total_amount, due_date, status, paid_date, reading_date,
+            prev_water_reading, prev_electric_reading, current_water_reading,
+            current_electric_reading, prev_hot_water_reading,
+            current_hot_water_reading, rent_start_date, rent_end_date,
+            rent_calc_note, tenant_name, paid_amount, waive_amount,
+            payment_method, pay_advanced, pay_advance_from
+        )
+        SELECT b.id, b.room_id, b.bill_month, b.rent_amount, b.water_usage,
+               b.water_fee, b.electric_usage, b.electric_fee, b.hot_water_usage,
+               b.hot_water_fee, b.other_fee, b.total_amount, b.due_date,
+               b.status, b.paid_date, b.reading_date, b.prev_water_reading,
+               b.prev_electric_reading, b.current_water_reading,
+               b.current_electric_reading, b.prev_hot_water_reading,
+               b.current_hot_water_reading, b.rent_start_date, b.rent_end_date,
+               b.rent_calc_note, {tenant_expr}, {paid_expr}, {waive_expr},
+               {method_expr}, {flag_expr}, {from_expr}
+        FROM bills AS b
+        LEFT JOIN rooms AS r ON r.id = b.room_id
+        """
+    )
+    _crash_point("before_bill_v7_swap")
+    conn.execute("DROP TABLE bills")
+    _crash_point("after_bill_v7_drop")
+    conn.execute("ALTER TABLE _bills_v7 RENAME TO bills")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bills_status_due ON bills (status, due_date)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bills_month ON bills (bill_month DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bills_room_month ON bills (room_id, bill_month)"
+    )
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
     """按需创建/升级数据库结构；用 PRAGMA user_version 记录结构版本。"""
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -537,6 +669,10 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     _ensure_columns(conn, "meter_readings", _METER_V6_COLUMNS)
     if _bills_needs_v6_rebuild(conn):
         _rebuild_bills_v6(conn)
+
+    # V7：部分收状态与实收/抹零列。应收 total_amount 原样拷贝。
+    if _bills_needs_v7_rebuild(conn):
+        _rebuild_bills_v7(conn)
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     conn.commit()

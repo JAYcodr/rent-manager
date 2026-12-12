@@ -187,7 +187,7 @@ class P3HistoryTests(unittest.TestCase):
             sql = upgraded.execute(
                 "SELECT sql FROM sqlite_master WHERE name = 'bills'"
             ).fetchone()[0]
-        self.assertEqual(version, 6)
+        self.assertEqual(version, db._SCHEMA_VERSION)
         self.assertNotIn("UNIQUE", str(sql).upper())
 
 

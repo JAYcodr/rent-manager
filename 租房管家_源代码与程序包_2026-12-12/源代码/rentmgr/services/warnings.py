@@ -6,7 +6,7 @@ from typing import Any
 
 from rentmgr.repos.bills import list_bills
 from rentmgr.repos.reminders import get_startup_warnings
-from rentmgr.domain.constants import BILL_STATUS_UNPAID
+from rentmgr.domain.constants import BILL_STATUSES_OPEN
 
 __all__ = ["get_startup_warnings", "split_home_warnings"]
 
@@ -24,8 +24,9 @@ def split_home_warnings(warnings: dict[str, Any]) -> dict[str, Any]:
     )
     unpaid_room_ids = {
         int(row["room_id"])
-        for row in list_bills(status=BILL_STATUS_UNPAID)
+        for row in list_bills()
         if row.get("room_id") is not None
+        and str(row.get("status") or "") in BILL_STATUSES_OPEN
     }
     issue_rooms = [
         row

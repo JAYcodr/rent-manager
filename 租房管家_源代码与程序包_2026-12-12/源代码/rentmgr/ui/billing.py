@@ -467,7 +467,7 @@ class BillingPage(ttk.Frame):
             anchor="w",
         ).pack(side="left")
         self._bill_filter_btns: dict[str, tk.Label] = {}
-        for status_val in ("全部", "未收", "已收"):
+        for status_val in ("全部", "未收", "部分收", "已收"):
             pill = tk.Label(
                 list_head,
                 text=status_val,
@@ -532,6 +532,34 @@ class BillingPage(ttk.Frame):
             command=self.mark_bill_paid,
         )
         self.mark_paid_btn.pack(side="left", padx=(0, 8))
+        self.collect_btn = ttk.Button(
+            list_actions,
+            text="收款",
+            style="Ghost.TButton",
+            command=self.collect_bill,
+        )
+        self.collect_btn.pack(side="left", padx=(0, 8))
+        self.waive_btn = ttk.Button(
+            list_actions,
+            text="抹零",
+            style="Ghost.TButton",
+            command=self.waive_bill,
+        )
+        self.waive_btn.pack(side="left", padx=(0, 8))
+        self.undo_paid_btn = ttk.Button(
+            list_actions,
+            text="撤销收款",
+            style="Ghost.TButton",
+            command=self.undo_bill_payment,
+        )
+        self.undo_paid_btn.pack(side="left", padx=(0, 8))
+        self.undo_advance_btn = ttk.Button(
+            list_actions,
+            text="撤销顺延",
+            style="Ghost.TButton",
+            command=self.undo_pay_advance,
+        )
+        self.undo_advance_btn.pack(side="left", padx=(0, 8))
         self.delete_bill_btn = ttk.Button(
             list_actions,
             text="删除账单",
@@ -559,7 +587,9 @@ class BillingPage(ttk.Frame):
             ("hot", "热水费", 80, "e"),
             ("electric", "电费", 80, "e"),
             ("other", "杂费", 76, "e"),
-            ("total", "合计", 104, "e"),
+            ("total", "合计", 96, "e"),
+            ("paid", "已收", 88, "e"),
+            ("due_left", "尚欠", 88, "e"),
             ("due", "应交日期", 108, "center"),
             ("status", "状态", 68, "center"),
         )
@@ -1712,6 +1742,7 @@ class BillingPage(ttk.Frame):
         self._bill_filter_status = filter_text
         status = {
             "未收": db.BILL_STATUS_UNPAID,
+            "部分收": db.BILL_STATUS_PARTIAL,
             "已收": db.BILL_STATUS_PAID,
         }.get(filter_text)
         room_id = None
@@ -1750,10 +1781,11 @@ class BillingPage(ttk.Frame):
             bill_id = int(bill["id"])
             status_text = str(bill.get("status") or "")
             self.bill_status_by_id[bill_id] = status_text
-            if status_text == db.BILL_STATUS_UNPAID:
+            outstanding = db.bill_outstanding(bill)
+            if status_text in (db.BILL_STATUS_UNPAID, db.BILL_STATUS_PARTIAL):
                 unpaid_count += 1
             amount_parts.append(bill.get("total_amount") or 0)
-            if status_text == db.BILL_STATUS_UNPAID:
+            if status_text in (db.BILL_STATUS_UNPAID, db.BILL_STATUS_PARTIAL):
                 row_tag = "unpaid"
             else:
                 row_tag = "paid_alt" if row_idx % 2 == 1 else "paid"
@@ -1771,6 +1803,8 @@ class BillingPage(ttk.Frame):
                     money_text(bill.get("electric_fee")),
                     money_text(bill.get("other_fee")),
                     money_text(bill.get("total_amount")),
+                    money_text(bill.get("paid_amount") or 0),
+                    money_text(outstanding),
                     date_text(bill.get("due_date")),
                     status_text,
                 ),
@@ -1791,6 +1825,7 @@ class BillingPage(ttk.Frame):
 
         empty_text = {
             "未收": "当前没有未收账单。",
+            "部分收": "当前没有部分收款的账单。",
             "已收": "当前没有已收账单。",
         }.get(filter_text, "暂无账单记录。")
         if bills:
@@ -1921,13 +1956,28 @@ class BillingPage(ttk.Frame):
         self.delete_bill_btn.state(copy_state)
         self.export_bill_ics_btn.state(copy_state)
 
-        can_mark = (
-            has_selection
-            and self.bill_status_by_id.get(bill_id)
-            == db.BILL_STATUS_UNPAID
-        )
-        self.mark_paid_btn.state(
-            ["!disabled"] if can_mark else ["disabled"]
+        status_now = self.bill_status_by_id.get(bill_id) if has_selection else ""
+        open_bill = status_now in (db.BILL_STATUS_UNPAID, db.BILL_STATUS_PARTIAL)
+        collected = status_now in (db.BILL_STATUS_PARTIAL, db.BILL_STATUS_PAID)
+        self.mark_paid_btn.state(["!disabled"] if open_bill else ["disabled"])
+        self.collect_btn.state(["!disabled"] if open_bill else ["disabled"])
+        self.waive_btn.state(["!disabled"] if open_bill else ["disabled"])
+        self.undo_paid_btn.state(["!disabled"] if collected else ["disabled"])
+        can_undo_advance = False
+        if has_selection and bill_id is not None:
+            try:
+                bill = db.get_bill(bill_id)
+                room = db.get_room(int(bill["room_id"])) if bill else None
+            except Exception:
+                bill = None
+                room = None
+            can_undo_advance = bool(
+                bill
+                and int(bill.get("pay_advanced") or 0) == 1
+                and room is not None
+            )
+        self.undo_advance_btn.state(
+            ["!disabled"] if can_undo_advance else ["disabled"]
         )
 
     def _get_selected_bill_and_room(
@@ -2066,13 +2116,23 @@ class BillingPage(ttk.Frame):
         lines.append("-" * 24)
         lines.append(f"合计：{money_text(bill.get('total_amount'))}")
         lines.append(f"应交日期：{date_text(bill.get('due_date'))}")
+        paid_date = date_text(bill.get("paid_date"))
+        outstanding = db.bill_outstanding(bill)
+        waived = bill.get("waive_amount") or 0
         if bill.get("status") == db.BILL_STATUS_PAID:
-            paid_date = date_text(bill.get("paid_date"))
+            lines.append(f"收款状态：已收（实收日期：{paid_date}）")
+        elif bill.get("status") == db.BILL_STATUS_PARTIAL:
             lines.append(
-                f"收款状态：已收（实收日期：{paid_date}）"
+                f"收款状态：部分收（已收 {money_text(bill.get('paid_amount'))}，"
+                f"尚欠 {money_text(outstanding)}，实收日期：{paid_date}）"
             )
         else:
             lines.append("收款状态：未收")
+        if float(waived or 0) > 0:
+            lines.append(f"抹零：{money_text(waived)}（不改房租和水电分项）")
+        method = str(bill.get("payment_method") or "").strip()
+        if method:
+            lines.append(f"收款方式：{method}")
         lines.append("请核对，谢谢！")
         return "\n".join(lines)
 
@@ -2167,6 +2227,113 @@ class BillingPage(ttk.Frame):
         self._set_status("全部账单 CSV 已导出。", "success")
         self.app.notify_export(path, "账单 CSV")
 
+    def _ask_collect_form(
+        self, title: str, amount_label: str, default_amount: str, with_method: bool
+    ) -> tuple[str, str, str] | None:
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        result: dict[str, str] = {}
+
+        tk.Label(dialog, text=amount_label, font=self.app.font_body).grid(
+            row=0, column=0, sticky="w", padx=12, pady=(12, 4)
+        )
+        amount_var = tk.StringVar(value=default_amount)
+        tk.Entry(dialog, textvariable=amount_var, font=self.app.font_body, width=16).grid(
+            row=0, column=1, sticky="w", padx=12, pady=(12, 4)
+        )
+        tk.Label(dialog, text="实收日期", font=self.app.font_body).grid(
+            row=1, column=0, sticky="w", padx=12, pady=4
+        )
+        date_var = tk.StringVar(value=dt.date.today().isoformat())
+        date_entry = tk.Entry(
+            dialog, textvariable=date_var, font=self.app.font_body, width=16
+        )
+        date_entry.grid(row=1, column=1, sticky="w", padx=12, pady=4)
+        method_var = tk.StringVar(value="微信")
+        if with_method:
+            tk.Label(dialog, text="收款方式", font=self.app.font_body).grid(
+                row=2, column=0, sticky="w", padx=12, pady=4
+            )
+            ttk.Combobox(
+                dialog,
+                textvariable=method_var,
+                values=list(db.PAYMENT_METHODS),
+                state="readonly",
+                width=14,
+                font=self.app.font_body,
+            ).grid(row=2, column=1, sticky="w", padx=12, pady=4)
+        else:
+            date_entry.grid_remove()
+
+        def accept() -> None:
+            result["amount"] = amount_var.get()
+            result["date"] = date_var.get()
+            result["method"] = method_var.get()
+            dialog.destroy()
+
+        def cancel() -> None:
+            dialog.destroy()
+
+        buttons = tk.Frame(dialog)
+        buttons.grid(row=3, column=0, columnspan=2, pady=12)
+        ttk.Button(buttons, text="确定", command=accept).pack(side="left", padx=6)
+        ttk.Button(buttons, text="取消", command=cancel).pack(side="left", padx=6)
+        dialog.bind("<Return>", lambda _e: accept())
+        dialog.wait_window()
+        if "amount" not in result:
+            return None
+        return result["amount"], result["date"], result["method"]
+
+    def _advance_next_pay_after_settle(self, bill: dict, room: dict, paid_date: str) -> None:
+        due_text = (bill.get("due_date") or "").strip()
+        existing_next = (room.get("next_pay_date") or "").strip()
+        # 红线：补收旧账不得从当前已超前的 next_pay_date 再顺延，否则漏周期。
+        if not should_offer_next_pay_advance(due_text, existing_next):
+            self._set_status(
+                f"账单已收齐（实收日期 {paid_date}）。"
+                f"下次交租日仍为 {existing_next or '未设置'}"
+                f"（本账单应交日 {due_text or '未填'} 不是当前交租锚点，未顺延）。",
+                "success",
+            )
+            return
+        base_text = due_text or existing_next or paid_date
+        try:
+            base_date = dt.date.fromisoformat(base_text)
+        except (ValueError, OverflowError):
+            base_date = dt.date.today()
+        try:
+            new_next = add_one_month(base_date).isoformat()
+        except ValueError as exc:
+            self._set_status("账单已收齐，但无法自动顺延下次交租日。", "warning")
+            messagebox.showwarning(
+                "无法顺延交租日",
+                f"{exc}\n\n账单已收齐，请到【房源管理】手动修改下次交租日。",
+                parent=self,
+            )
+            return
+        try:
+            updated = db.update_room(room["id"], next_pay_date=new_next)
+        except Exception as exc:
+            messagebox.showerror(
+                "更新失败", f"无法更新下次交租日：\n{exc}", parent=self
+            )
+            return
+        if not updated:
+            messagebox.showwarning(
+                "房源不存在", "该房源可能已被删除。", parent=self
+            )
+            return
+        db.remember_pay_advance(int(bill["id"]), existing_next)
+        self._set_status(
+            f"账单已收齐，下次交租日已顺延为 {new_next}。如顺延错了，可点「撤销顺延」。",
+            "success",
+        )
+        self.app.refresh_rooms()
+        self.app.refresh_home()
+        self.refresh_bill_list(select_id=int(bill["id"]))
+
     def mark_bill_paid(self) -> None:
         bill, room = self._get_selected_bill_and_room()
         if bill is None:
@@ -2180,7 +2347,6 @@ class BillingPage(ttk.Frame):
         if room is None:
             self.refresh_bill_list()
             return
-
         today = dt.date.today().isoformat()
         try:
             marked = db.mark_bill_paid(bill_id, today)
@@ -2195,80 +2361,124 @@ class BillingPage(ttk.Frame):
                 "账单不存在", "该账单可能已被删除。", parent=self
             )
             return
-
         self.refresh_bill_list(select_id=bill_id)
         self._set_status(f"账单已标记为已收（实收日期 {today}）。", "success")
         self.app.refresh_home()
+        self._advance_next_pay_after_settle(bill, room, today)
 
-        due_text = (bill.get("due_date") or "").strip()
-        existing_next = (room.get("next_pay_date") or "").strip()
-        # 红线：补收旧账不得从当前已超前的 next_pay_date 再顺延，否则漏周期。
-        if not should_offer_next_pay_advance(due_text, existing_next):
+    def collect_bill(self) -> None:
+        bill, room = self._get_selected_bill_and_room()
+        if bill is None or room is None:
+            return
+        if bill.get("status") == db.BILL_STATUS_PAID:
+            messagebox.showinfo("已收齐", "该账单已经收齐。", parent=self)
+            return
+        left = db.bill_outstanding(bill)
+        asked = self._ask_collect_form("登记收款", "本次收款", f"{left:.2f}", True)
+        if asked is None:
+            return
+        amount_text, date_text_value, method = asked
+        try:
+            paid_date = parse_user_date(date_text_value).isoformat()
+            updated = db.record_bill_payment(
+                int(bill["id"]), float(amount_text), paid_date, method
+            )
+        except Exception as exc:
+            messagebox.showerror("收款失败", str(exc), parent=self)
+            return
+        self.refresh_bill_list(select_id=int(bill["id"]))
+        self.app.refresh_home()
+        if updated.get("status") == db.BILL_STATUS_PAID:
+            self._advance_next_pay_after_settle(bill, room, paid_date)
+        else:
             self._set_status(
-                f"账单已标记为已收（实收日期 {today}）。"
-                f"下次交租日仍为 {existing_next}"
-                f"（本账单应交日 {due_text or '未填'} 不是当前交租锚点，未顺延）。",
+                f"已登记部分收款。尚欠 {money_text(db.bill_outstanding(updated))}。",
                 "success",
             )
+
+    def waive_bill(self) -> None:
+        bill, _room = self._get_selected_bill_and_room()
+        if bill is None:
             return
-
-        base_text = due_text or existing_next or today
-        try:
-            base_date = dt.date.fromisoformat(base_text)
-        except (ValueError, OverflowError):
-            base_date = dt.date.today()
-        try:
-            new_next = add_one_month(base_date).isoformat()
-        except ValueError as exc:
-            self._set_status(
-                "账单已标记为已收，但无法自动顺延下次交租日。",
-                "warning",
-            )
-            messagebox.showwarning(
-                "无法顺延交租日",
-                f"{exc}\n\n账单已标记为已收，"
-                "请到【房源管理】手动修改下次交租日。",
-                parent=self,
-            )
+        if bill.get("status") == db.BILL_STATUS_PAID:
+            messagebox.showinfo("已收齐", "该账单已经收齐，不能再抹零。", parent=self)
             return
+        left = db.bill_outstanding(bill)
+        asked = self._ask_collect_form("抹零", "抹零金额", f"{left:.2f}", False)
+        if asked is None:
+            return
+        try:
+            updated = db.waive_bill_amount(int(bill["id"]), float(asked[0]))
+        except Exception as exc:
+            messagebox.showerror("抹零失败", str(exc), parent=self)
+            return
+        self.refresh_bill_list(select_id=int(bill["id"]))
+        self.app.refresh_home()
+        self._set_status(
+            f"已抹零。应收合计仍为 {money_text(updated.get('total_amount'))}，"
+            f"尚欠 {money_text(db.bill_outstanding(updated))}。",
+            "success",
+        )
+        if updated.get("status") == db.BILL_STATUS_PAID and _room is not None:
+            self._advance_next_pay_after_settle(bill, _room, str(updated.get("paid_date") or ""))
 
-        if existing_next:
-            question = (
-                f"账单已标记为已收（实收日期 {today}）。\n\n"
-                f"是否将房号 {room.get('room_no')} 的下次交租日从 "
-                f"{existing_next} 顺延一个月至 {new_next}？"
-            )
-        else:
-            question = (
-                f"账单已标记为已收（实收日期 {today}）。\n\n"
-                f"该房源尚未设置下次交租日，是否设置为 {new_next}？"
-            )
-
+    def undo_bill_payment(self) -> None:
+        bill, room = self._get_selected_bill_and_room()
+        if bill is None:
+            return
         if not messagebox.askyesno(
-            "顺延下次交租日", question, parent=self
+            "撤销收款",
+            "将清空这张账单的已收金额和抹零，账单回到未收。\n"
+            "如果当时顺延过下次交租日，且现在仍是顺延后的日期，会一并改回。",
+            parent=self,
         ):
             return
-
         try:
-            updated = db.update_room(room["id"], next_pay_date=new_next)
+            self._restore_advance_if_unchanged(bill, room)
+            db.mark_bill_unpaid(int(bill["id"]))
         except Exception as exc:
-            messagebox.showerror(
-                "更新失败",
-                f"无法更新下次交租日：\n{exc}",
+            messagebox.showerror("撤销失败", str(exc), parent=self)
+            return
+        self.refresh_bill_list(select_id=int(bill["id"]))
+        self.app.refresh_rooms()
+        self.app.refresh_home()
+        self._set_status("已撤销收款，账单回到未收。", "success")
+
+    def _restore_advance_if_unchanged(self, bill: dict, room: dict | None) -> bool:
+        if room is None or int(bill.get("pay_advanced") or 0) != 1:
+            return False
+        previous = str(bill.get("pay_advance_from") or "").strip()
+        due_text = str(bill.get("due_date") or "").strip()
+        base_text = due_text or previous
+        if not base_text:
+            return False
+        try:
+            advanced = add_one_month(dt.date.fromisoformat(base_text)).isoformat()
+        except (ValueError, OverflowError):
+            return False
+        current = str(room.get("next_pay_date") or "").strip()
+        if current != advanced:
+            return False
+        db.update_room(int(room["id"]), next_pay_date=previous)
+        db.clear_pay_advance(int(bill["id"]))
+        return True
+
+    def undo_pay_advance(self) -> None:
+        bill, room = self._get_selected_bill_and_room()
+        if bill is None or room is None:
+            return
+        if not self._restore_advance_if_unchanged(bill, room):
+            messagebox.showwarning(
+                "不能撤销顺延",
+                "下次交租日已经不是这次顺延后的日期，没有改动。请到房源页核对。",
                 parent=self,
             )
             return
-        if not updated:
-            messagebox.showwarning(
-                "房源不存在", "该房源可能已被删除。", parent=self
-            )
-            return
-
-        self._set_status(
-            f"账单已收，下次交租日已更新为 {new_next}。", "success"
-        )
         self.app.refresh_rooms()
         self.app.refresh_home()
+        self.refresh_bill_list(select_id=int(bill["id"]))
+        previous = str(bill.get("pay_advance_from") or "").strip() or "未设置"
+        self._set_status(f"已撤销顺延，下次交租日改回 {previous}。", "success")
 
     def _matching_latest_reading(
         self, bill: dict, room_id: int

@@ -7,7 +7,8 @@ import sqlite3
 from typing import Any
 
 from rentmgr.db.connection import get_connection
-from rentmgr.domain.constants import BILL_STATUS_UNPAID, ROOM_STATUS_RENTED
+from rentmgr.domain.constants import BILL_STATUSES_OPEN, ROOM_STATUS_RENTED
+from rentmgr.services.payments import bill_outstanding
 from rentmgr.domain.norms import _coerce_today, _norm_days
 
 from rentmgr.repos.common import _fetch_all
@@ -24,12 +25,12 @@ def get_overdue_bills(
         SELECT b.*, r.room_no, r.tenant_name AS room_tenant_name, r.phone
         FROM bills AS b
         JOIN rooms AS r ON r.id = b.room_id
-        WHERE b.status = ?
+        WHERE b.status IN (?, ?)
           AND b.due_date <> ''
           AND b.due_date < ?
         ORDER BY b.due_date ASC, r.room_no COLLATE NOCASE ASC
     """
-    params = (BILL_STATUS_UNPAID, today_date.isoformat())
+    params = (*BILL_STATUSES_OPEN, today_date.isoformat())
     if conn is not None:
         rows = _fetch_all(conn, sql, params)
     else:
@@ -41,6 +42,7 @@ def get_overdue_bills(
         row["days_overdue"] = (
             today_date - dt.date.fromisoformat(row["due_date"])
         ).days
+        row["outstanding_amount"] = bill_outstanding(row)
     return rows
 
 
@@ -62,14 +64,14 @@ def get_due_soon_bills(
         SELECT b.*, r.room_no, r.tenant_name AS room_tenant_name, r.phone
         FROM bills AS b
         JOIN rooms AS r ON r.id = b.room_id
-        WHERE b.status = ?
+        WHERE b.status IN (?, ?)
           AND b.due_date <> ''
           AND b.due_date >= ?
           AND b.due_date <= ?
         ORDER BY b.due_date ASC, r.room_no COLLATE NOCASE ASC
     """
     params = (
-        BILL_STATUS_UNPAID,
+        *BILL_STATUSES_OPEN,
         today_date.isoformat(),
         end_date.isoformat(),
     )
@@ -84,6 +86,7 @@ def get_due_soon_bills(
         row["days_left"] = (
             dt.date.fromisoformat(row["due_date"]) - today_date
         ).days
+        row["outstanding_amount"] = bill_outstanding(row)
     return rows
 
 

@@ -7,7 +7,11 @@ from typing import Any, Mapping
 
 from rentmgr.db.connection import get_connection
 from rentmgr.db.schema import _BILL_COLUMNS, _BILL_FEE_COLUMNS, _BILL_READING_COLUMNS
-from rentmgr.domain.constants import BILL_STATUS_PAID, BILL_STATUS_UNPAID
+from rentmgr.domain.constants import (
+    BILL_STATUS_PAID,
+    BILL_STATUS_PARTIAL,
+    BILL_STATUS_UNPAID,
+)
 from rentmgr.domain.money import _bill_total, _norm_money
 from rentmgr.domain.norms import (
     _clean_text,
@@ -50,8 +54,14 @@ def _norm_bill_values(fields: Mapping[str, Any]) -> dict[str, Any]:
                 values[field] = _norm_money(value, field)
         elif field == "total_amount":
             values[field] = _norm_money(value, field)
-        elif field in ("rent_calc_note", "tenant_name"):
+        elif field in ("rent_calc_note", "tenant_name", "payment_method"):
             values[field] = _clean_text(value)
+        elif field == "pay_advance_from":
+            values[field] = _norm_date(value, field)
+        elif field == "pay_advanced":
+            values[field] = 1 if str(value).strip() not in ("", "0", "False", "false") else 0
+        elif field in ("paid_amount", "waive_amount"):
+            values[field] = _norm_money(value, field)
         else:  # 各金额与用量字段
             values[field] = _norm_money(value, field)
     return values
@@ -123,6 +133,11 @@ def add_bill(
             "rent_end_date": rent_end_date,
             "rent_calc_note": rent_calc_note,
             "tenant_name": "" if tenant_name is None else tenant_name,
+            "paid_amount": 0,
+            "waive_amount": 0,
+            "payment_method": "",
+            "pay_advanced": 0,
+            "pay_advance_from": "",
         }
     )
     if total_amount is None:
@@ -137,6 +152,10 @@ def add_bill(
         values["total_amount"] = _norm_money(total_amount, "total_amount")
 
     if values["status"] == BILL_STATUS_PAID:
+        if not values["paid_date"]:
+            values["paid_date"] = _today_iso()
+        values["paid_amount"] = values["total_amount"]
+    elif values["status"] == BILL_STATUS_PARTIAL:
         if not values["paid_date"]:
             values["paid_date"] = _today_iso()
     elif values["paid_date"]:
@@ -344,6 +363,15 @@ def update_bill(bill_id: int, **fields: Any) -> bool:
         if current is None:
             return False
 
+        fee_changed = any(field in changes for field in _BILL_FEE_COLUMNS) or (
+            "total_amount" in changes
+        )
+        if fee_changed and str(current.get("status") or "") in (
+            BILL_STATUS_PAID,
+            BILL_STATUS_PARTIAL,
+        ):
+            raise ValueError("已收款的账单不能改房租或水电金额。请先撤销收款。")
+
         if "total_amount" not in changes and any(
             field in changes for field in _BILL_FEE_COLUMNS
         ):
@@ -365,6 +393,26 @@ def update_bill(bill_id: int, **fields: Any) -> bool:
                 changes["paid_date"] = _today_iso()
             elif changes["status"] == BILL_STATUS_UNPAID and "paid_date" not in changes:
                 changes["paid_date"] = ""
+            if changes["status"] == BILL_STATUS_UNPAID:
+                if "paid_amount" not in changes:
+                    changes["paid_amount"] = 0
+                if "waive_amount" not in changes:
+                    changes["waive_amount"] = 0
+                if "payment_method" not in changes:
+                    changes["payment_method"] = ""
+                if "pay_advanced" not in changes:
+                    changes["pay_advanced"] = 0
+                if "pay_advance_from" not in changes:
+                    changes["pay_advance_from"] = ""
+            elif (
+                changes["status"] == BILL_STATUS_PAID
+                and "paid_amount" not in changes
+            ):
+                total = changes.get("total_amount", current["total_amount"])
+                waive = changes.get("waive_amount", current.get("waive_amount") or 0)
+                changes["paid_amount"] = _norm_money(
+                    float(total) - float(waive), "paid_amount"
+                )
 
         merged = {**current, **changes}
         rent_start = str(merged.get("rent_start_date") or "")
@@ -409,14 +457,16 @@ def delete_bill(bill_id: int) -> bool:
     bill_id = _norm_id(bill_id, "bill_id")
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT status FROM bills WHERE id = ?", (bill_id,)
+            "SELECT status, paid_amount, waive_amount FROM bills WHERE id = ?",
+            (bill_id,),
         ).fetchone()
         if row is None:
             return False
-        if str(row["status"]) == BILL_STATUS_PAID:
+        collected = float(row["paid_amount"] or 0) + float(row["waive_amount"] or 0)
+        if str(row["status"]) in (BILL_STATUS_PAID, BILL_STATUS_PARTIAL) or collected > 0:
             raise ValueError(
-                "已收账单不能删除，以免对账记录丢失。"
-                "若标错了，请等后续「撤销已收」功能，或先核对后再处理。"
+                "已收款或已抹零的账单不能删除，以免对账记录丢失。"
+                "若标错了，请先撤销收款。"
             )
         cursor = conn.execute("DELETE FROM bills WHERE id = ?", (bill_id,))
         return cursor.rowcount > 0

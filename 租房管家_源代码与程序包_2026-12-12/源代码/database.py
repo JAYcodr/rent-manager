@@ -103,8 +103,10 @@ from rentmgr.db.schema import (
 )
 from rentmgr.domain.constants import (
     BILL_STATUS_PAID,
+    BILL_STATUS_PARTIAL,
     BILL_STATUS_UNPAID,
     BILL_STATUSES,
+    PAYMENT_METHODS,
     ROOM_STATUS_RENTED,
     ROOM_STATUS_VACANT,
     ROOM_STATUSES,
@@ -203,7 +205,15 @@ from rentmgr.repos.reminders import (
     get_upcoming_pay_rooms,
 )
 from rentmgr.services.billing import create_bill_with_optional_reading
-from rentmgr.services.payments import mark_bill_paid, mark_bill_unpaid
+from rentmgr.services.payments import (
+    bill_outstanding,
+    clear_pay_advance,
+    mark_bill_paid,
+    mark_bill_unpaid,
+    record_bill_payment,
+    remember_pay_advance,
+    waive_bill_amount,
+)
 from rentmgr.services.warnings import get_startup_warnings, split_home_warnings
 
 
@@ -381,7 +391,7 @@ def _run_self_test() -> int:
             check(
                 "V2 旧库升级到 V5",
                 version_now == _SCHEMA_VERSION
-                and version_now == 6
+                and version_now == 7
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(
@@ -1343,8 +1353,10 @@ __all__ = [
     "ROOM_STATUS_VACANT",
     "ROOM_STATUSES",
     "BILL_STATUS_UNPAID",
+    "BILL_STATUS_PARTIAL",
     "BILL_STATUS_PAID",
     "BILL_STATUSES",
+    "PAYMENT_METHODS",
     "SchemaTooNewError",
     "DatabaseIntegrityError",
     "InstanceLockError",
@@ -1387,6 +1399,11 @@ __all__ = [
     "delete_bill",
     "mark_bill_paid",
     "mark_bill_unpaid",
+    "record_bill_payment",
+    "waive_bill_amount",
+    "bill_outstanding",
+    "remember_pay_advance",
+    "clear_pay_advance",
     "get_overdue_bills",
     "get_due_soon_bills",
     "find_overlapping_rent_bills",

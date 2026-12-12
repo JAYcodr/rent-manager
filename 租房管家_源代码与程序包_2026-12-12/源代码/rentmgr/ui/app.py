@@ -1503,7 +1503,11 @@ class RentApp(tk.Tk):
             str(row.get("room_no", "")),
             name_text(row.get("tenant_name")),
             date_text(row.get("due_date")),
-            money_text(row.get("total_amount")),
+            money_text(
+                row.get("outstanding_amount")
+                if row.get("outstanding_amount") is not None
+                else row.get("total_amount")
+            ),
             day_label,
         )
         return iid, int(row["room_id"]), values
