@@ -38,6 +38,7 @@ def create_bill_with_optional_reading(
     save_meter_reading: bool = False,
     meter_notes: str = "抄表出账",
     meter_replacement: dict | None = None,
+    extra_fee_note: str = "",
 ) -> tuple[int | None, int]:
     """同一事务写入可选抄表记录与账单，返回 (reading_id, bill_id)。
 
@@ -102,6 +103,7 @@ def create_bill_with_optional_reading(
             rent_start_date=rent_start_date,
             rent_end_date=rent_end_date,
             rent_calc_note=rent_calc_note,
+            extra_fee_note=extra_fee_note,
             conn=conn,
         )
         # 崩溃演练：账单与抄表均在未提交事务中；强杀后不得留下半截数据。

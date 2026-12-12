@@ -884,7 +884,10 @@ def export_bill_print_html(
         ),
         (
             "杂费",
-            _html_text("固定杂费及其他费用"),
+            _html_text(
+                str(bill.get("extra_fee_note") or "").strip()
+                or "固定杂费及其他费用"
+            ),
             _money(bill.get("other_fee")),
         ),
     ]
@@ -1004,6 +1007,37 @@ def export_bill_print_html(
     return os.path.abspath(path)
 
 
+def export_settlement_html(data: dict) -> str:
+    """写出退租结算单。应退为负时写明租客还应补的金额。"""
+    folder = ensure_export_dir()
+    room = data.get("room") or {}
+    refund = float(data.get("refund_amount") or 0)
+    if refund >= 0:
+        refund_line = f"应退押金：{_money(refund)}"
+    else:
+        refund_line = f"押金不够扣，租客还应补：{_money(-refund)}"
+    document = f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>退租结算单</title></head>
+<body>
+<h1>退租结算单</h1>
+<p>房号：{_html_text(room.get('room_no'))}</p>
+<p>租客：{_html_text(data.get('room', {}).get('tenant_name'))}</p>
+<p>退租日期：{_html_text(data.get('checkout_date'))}</p>
+<p>押金：{_money(data.get('deposit'))}</p>
+<p>未结账单尚欠合计：{_money(data.get('unpaid_amount'))}</p>
+<p>清洁/维修扣款：{_money(data.get('deduction_amount'))}</p>
+<p>扣款说明：{_html_text(data.get('deduction_note'))}</p>
+<p>{refund_line}</p>
+<p>计算：应退 = 押金 − 未结尚欠 − 扣款。</p>
+</body></html>
+"""
+    filename = f"退租结算_{room.get('room_no')}_{data.get('checkout_date')}.html"
+    path = os.path.join(folder, filename)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(document)
+    return os.path.abspath(path)
+
+
 def print_bill(
     bill_id: int,
     payee_name: str = "",
@@ -1030,4 +1064,5 @@ __all__ = [
     "export_bills_csv",
     "export_bill_print_html",
     "print_bill",
+    "export_settlement_html",
 ]

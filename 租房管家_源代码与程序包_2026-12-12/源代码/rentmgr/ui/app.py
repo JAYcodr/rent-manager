@@ -1076,6 +1076,20 @@ class RentApp(tk.Tk):
             command=self._on_view_selected_room_bills,
         )
         self.view_room_bills_btn.pack(side="left", padx=(0, 8))
+        self.checkout_btn = ttk.Button(
+            actions,
+            text="办理退租",
+            style="Ghost.TButton",
+            command=self._on_checkout_room,
+        )
+        self.checkout_btn.pack(side="left", padx=(0, 8))
+        self.move_in_btn = ttk.Button(
+            actions,
+            text="新租客入住",
+            style="Ghost.TButton",
+            command=self._on_move_in_room,
+        )
+        self.move_in_btn.pack(side="left", padx=(0, 8))
         self.delete_room_btn = ttk.Button(
             actions,
             text="停用/删除",
@@ -1661,6 +1675,10 @@ class RentApp(tk.Tk):
             self.bill_room_btn.state(state)
         if hasattr(self, "view_room_bills_btn"):
             self.view_room_bills_btn.state(state)
+        if hasattr(self, "checkout_btn"):
+            self.checkout_btn.state(state)
+        if hasattr(self, "move_in_btn"):
+            self.move_in_btn.state(state)
         if hasattr(self, "export_room_btn"):
             self.export_room_btn.state(state)
 
@@ -1713,6 +1731,47 @@ class RentApp(tk.Tk):
             )
             return
         self._open_room_dialog(room_id)
+
+    def _selected_room_record(self) -> dict | None:
+        room_id = self._selected_room_id()
+        if room_id is None:
+            messagebox.showinfo("请选择房源", "请先在列表中选择一套房源。", parent=self)
+            return None
+        room = db.get_room(room_id)
+        if room is None:
+            messagebox.showwarning("房源不存在", "该房源可能已被删除。", parent=self)
+            return None
+        return room
+
+    def _on_checkout_room(self) -> None:
+        from rentmgr.ui.dialogs.checkout import CheckoutDialog
+
+        room = self._selected_room_record()
+        if room is None:
+            return
+        if room.get("status") != db.ROOM_STATUS_RENTED:
+            messagebox.showinfo("不能退租", "只有在租房源可以办理退租。", parent=self)
+            return
+        dialog = CheckoutDialog(self, room)
+        self.wait_window(dialog)
+        if dialog.saved:
+            self.refresh_rooms()
+            self.refresh_home()
+
+    def _on_move_in_room(self) -> None:
+        from rentmgr.ui.dialogs.checkout import MoveInDialog
+
+        room = self._selected_room_record()
+        if room is None:
+            return
+        if room.get("status") != db.ROOM_STATUS_VACANT:
+            messagebox.showinfo("不能入住", "只有空置房源可以办理新租客入住。请先办理退租。", parent=self)
+            return
+        dialog = MoveInDialog(self, room)
+        self.wait_window(dialog)
+        if dialog.saved:
+            self.refresh_rooms(select_id=int(room["id"]))
+            self.refresh_home()
 
     def _open_room_dialog(self, room_id: int | None) -> None:
         try:

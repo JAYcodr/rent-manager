@@ -76,6 +76,7 @@ class BillingPage(ttk.Frame):
         self.rent_start_var = tk.StringVar()
         self.rent_end_var = tk.StringVar()
         self.extra_fee_var = tk.StringVar(value="0")
+        self.extra_fee_note_var = tk.StringVar()
         self.filter_var = tk.StringVar(value="全部")
         self.bill_search_var = tk.StringVar()
         self.bill_month_filter_var = tk.StringVar()
@@ -282,6 +283,14 @@ class BillingPage(ttk.Frame):
             date_row.grid_columnconfigure(column, weight=1, uniform="billing_dates")
         self.entry_widgets["extra"] = self._make_input_field(
             date_row, 0, "其他临时费用（元）", self.extra_fee_var
+        )
+        note_row = tk.Frame(form, bg=CARD)
+        note_row.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        tk.Label(
+            note_row, text="杂费说明", bg=CARD, fg=MUTED, font=self.app.font_small
+        ).pack(side="left")
+        ttk.Entry(note_row, textvariable=self.extra_fee_note_var).pack(
+            side="left", fill="x", expand=True, padx=(8, 0)
         )
         self.entry_widgets["month"] = self._make_input_field(
             date_row, 1, "账单月份", self.bill_month_var
@@ -507,6 +516,12 @@ class BillingPage(ttk.Frame):
             list_head, text="房号或租客", bg=CARD, fg=MUTED, font=self.app.font_small
         ).pack(side="left", padx=(4, 0))
         self.bill_month_filter_var.trace_add("write", lambda *_: self.refresh_bill_list())
+        ttk.Button(
+            list_head,
+            text="批量抄表出账",
+            style="Ghost.TButton",
+            command=self.open_batch_bills,
+        ).pack(side="left", padx=(12, 0))
         self.bill_search_var.trace_add("write", lambda *_: self.refresh_bill_list())
 
         list_actions = tk.Frame(list_head, bg=CARD)
@@ -1187,6 +1202,21 @@ class BillingPage(ttk.Frame):
             return None
         return self._parse_reading(variable, label)
 
+    def _extra_fee_note_text(self) -> str:
+        note = self.extra_fee_note_var.get().strip()
+        if note:
+            return note
+        room = self.current_room or {}
+        return str(room.get("fixed_fee_note") or "").strip()
+
+    def open_batch_bills(self) -> None:
+        from rentmgr.ui.dialogs.checkout import BatchBillDialog
+
+        dialog = BatchBillDialog(self)
+        self.wait_window(dialog)
+        self.refresh_bill_list()
+        self.app.refresh_home()
+
     def _parse_extra_fee(self) -> float:
         raw = self.extra_fee_var.get().strip()
         if not raw:
@@ -1667,6 +1697,7 @@ class BillingPage(ttk.Frame):
                 save_meter_reading=has_any_current,
                 meter_notes=meter_notes,
                 meter_replacement=data.get("meter_replacement"),
+                extra_fee_note=self._extra_fee_note_text(),
             )
         except Exception as exc:
             self._saving = False
@@ -2113,6 +2144,9 @@ class BillingPage(ttk.Frame):
             )
         )
         lines.append(f"杂费：{money_text(bill.get('other_fee'))}")
+        fee_note = str(bill.get("extra_fee_note") or "").strip()
+        if fee_note:
+            lines.append(f"杂费说明：{fee_note}")
         lines.append("-" * 24)
         lines.append(f"合计：{money_text(bill.get('total_amount'))}")
         lines.append(f"应交日期：{date_text(bill.get('due_date'))}")

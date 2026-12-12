@@ -21,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 7
+_SCHEMA_VERSION = 8
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -38,6 +38,7 @@ _ROOM_COLUMNS = (
     "next_pay_date",
     "status",
     "notes",
+    "fixed_fee_note",
 )
 
 _ROOM_MONEY_COLUMNS = (
@@ -89,6 +90,7 @@ _BILL_COLUMNS = (
     "payment_method",
     "pay_advanced",
     "pay_advance_from",
+    "extra_fee_note",
 )
 
 _BILL_READING_COLUMNS = (
@@ -166,7 +168,8 @@ CREATE TABLE IF NOT EXISTS rooms (
     next_pay_date TEXT    NOT NULL DEFAULT '',
     status        TEXT    NOT NULL DEFAULT '在租'
                           CHECK (status IN ('在租', '空置')),
-    notes         TEXT    NOT NULL DEFAULT ''
+    notes         TEXT    NOT NULL DEFAULT '',
+    fixed_fee_note TEXT   NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS meter_readings (
@@ -213,6 +216,22 @@ CREATE TABLE IF NOT EXISTS bills (
     payment_method  TEXT   NOT NULL DEFAULT '',
     pay_advanced    INTEGER NOT NULL DEFAULT 0,
     pay_advance_from TEXT  NOT NULL DEFAULT '',
+    extra_fee_note  TEXT   NOT NULL DEFAULT '',
+    FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS settlements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id INTEGER NOT NULL,
+    tenant_name TEXT NOT NULL DEFAULT '',
+    checkout_date TEXT NOT NULL DEFAULT '',
+    deposit REAL NOT NULL DEFAULT 0,
+    unpaid_amount REAL NOT NULL DEFAULT 0,
+    deduction_amount REAL NOT NULL DEFAULT 0,
+    deduction_note TEXT NOT NULL DEFAULT '',
+    refund_amount REAL NOT NULL DEFAULT 0,
+    final_bill_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
 );
 
@@ -673,6 +692,36 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     # V7：部分收状态与实收/抹零列。应收 total_amount 原样拷贝。
     if _bills_needs_v7_rebuild(conn):
         _rebuild_bills_v7(conn)
+
+    # V8：杂费说明、退租结算单。只加列和表，不改历史金额。
+    _ensure_columns(
+        conn,
+        "rooms",
+        (("fixed_fee_note", "TEXT NOT NULL DEFAULT ''"),),
+    )
+    _ensure_columns(
+        conn,
+        "bills",
+        (("extra_fee_note", "TEXT NOT NULL DEFAULT ''"),),
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settlements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_id INTEGER NOT NULL,
+            tenant_name TEXT NOT NULL DEFAULT '',
+            checkout_date TEXT NOT NULL DEFAULT '',
+            deposit REAL NOT NULL DEFAULT 0,
+            unpaid_amount REAL NOT NULL DEFAULT 0,
+            deduction_amount REAL NOT NULL DEFAULT 0,
+            deduction_note TEXT NOT NULL DEFAULT '',
+            refund_amount REAL NOT NULL DEFAULT 0,
+            final_bill_id INTEGER,
+            created_at TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
+        )
+        """
+    )
 
     conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     conn.commit()

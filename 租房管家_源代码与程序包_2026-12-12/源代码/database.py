@@ -205,6 +205,12 @@ from rentmgr.repos.reminders import (
     get_upcoming_pay_rooms,
 )
 from rentmgr.services.billing import create_bill_with_optional_reading
+from rentmgr.services.checkout import (
+    batch_create_bills,
+    checkout_room,
+    move_in_tenant,
+    preview_checkout,
+)
 from rentmgr.services.payments import (
     bill_outstanding,
     clear_pay_advance,
@@ -391,7 +397,7 @@ def _run_self_test() -> int:
             check(
                 "V2 旧库升级到 V5",
                 version_now == _SCHEMA_VERSION
-                and version_now == 7
+                and version_now == 8
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(
@@ -1404,6 +1410,10 @@ __all__ = [
     "bill_outstanding",
     "remember_pay_advance",
     "clear_pay_advance",
+    "preview_checkout",
+    "checkout_room",
+    "move_in_tenant",
+    "batch_create_bills",
     "get_overdue_bills",
     "get_due_soon_bills",
     "find_overlapping_rent_bills",

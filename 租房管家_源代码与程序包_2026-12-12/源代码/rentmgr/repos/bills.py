@@ -54,7 +54,12 @@ def _norm_bill_values(fields: Mapping[str, Any]) -> dict[str, Any]:
                 values[field] = _norm_money(value, field)
         elif field == "total_amount":
             values[field] = _norm_money(value, field)
-        elif field in ("rent_calc_note", "tenant_name", "payment_method"):
+        elif field in (
+            "rent_calc_note",
+            "tenant_name",
+            "payment_method",
+            "extra_fee_note",
+        ):
             values[field] = _clean_text(value)
         elif field == "pay_advance_from":
             values[field] = _norm_date(value, field)
@@ -93,6 +98,7 @@ def add_bill(
     rent_end_date: str = "",
     rent_calc_note: str = "",
     tenant_name: str | None = None,
+    extra_fee_note: str = "",
     *,
     conn: sqlite3.Connection | None = None,
 ) -> int:
@@ -138,6 +144,7 @@ def add_bill(
             "payment_method": "",
             "pay_advanced": 0,
             "pay_advance_from": "",
+            "extra_fee_note": extra_fee_note,
         }
     )
     if total_amount is None:

@@ -183,6 +183,7 @@ class RoomDialog(tk.Toplevel):
                 "electric_price",
                 "hot_water_price",
                 "fixed_fee",
+                "fixed_fee_note",
                 "start_date",
                 "end_date",
                 "next_pay_date",
@@ -247,6 +248,7 @@ class RoomDialog(tk.Toplevel):
             fee_body, 4, "热水费单价（元/吨）", "hot_water_price"
         )
         self._add_text_row(fee_body, 5, "每月固定杂费（元）", "fixed_fee")
+        self._add_text_row(fee_body, 7, "固定杂费说明", "fixed_fee_note")
 
         if self.mode == "add":
             initial_card = tk.Frame(
@@ -498,6 +500,7 @@ class RoomDialog(tk.Toplevel):
             "fixed_fee",
         ):
             self.vars[key].set(number_to_text(room.get(key)))
+        self.vars["fixed_fee_note"].set(str(room.get("fixed_fee_note") or ""))
         self.notes_text.delete("1.0", "end")
         self.notes_text.insert("1.0", str(room.get("notes") or ""))
 
@@ -612,6 +615,7 @@ class RoomDialog(tk.Toplevel):
                 "hot_water_price", "热水费单价"
             ),
             "fixed_fee": self._read_money("fixed_fee", "每月固定杂费"),
+            "fixed_fee_note": self.vars["fixed_fee_note"].get().strip(),
             "start_date": start_date,
             "end_date": end_date,
             "next_pay_date": next_pay_date,

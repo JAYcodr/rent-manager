@@ -119,6 +119,15 @@ jobs:
             python test_p3_history.py
           fi
 
+      - name: Run P5 checkout tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a python test_p5_checkout.py
+          else
+            python test_p5_checkout.py
+          fi
+
       - name: Run P4 collection tests
         shell: bash
         run: |
@@ -161,7 +170,7 @@ jobs:
       - name: Import rentmgr facade smoke
         shell: bash
         run: |
-          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 7; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 8; print('rentmgr OK', database.DB_FILENAME, database.preferred_db_path())"
 
   # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
   pyinstaller-smoke:

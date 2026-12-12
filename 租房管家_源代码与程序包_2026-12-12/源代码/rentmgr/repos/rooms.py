@@ -55,6 +55,7 @@ def add_room(
     status: str = ROOM_STATUS_RENTED,
     notes: str = "",
     hot_water_price: float = 0.0,
+    fixed_fee_note: str = "",
     *,
     conn: sqlite3.Connection | None = None,
 ) -> int:
@@ -78,6 +79,7 @@ def add_room(
             "next_pay_date": next_pay_date,
             "status": status,
             "notes": notes,
+            "fixed_fee_note": fixed_fee_note,
         }
     )
     columns = ", ".join(_ROOM_COLUMNS)
