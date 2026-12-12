@@ -173,7 +173,7 @@ def _find_upgrade_backups(directory: str) -> list[str]:
     return sorted(
         os.path.join(directory, name)
         for name in os.listdir(directory)
-        if "pre-v4-from-v2" in name and ".bak" in name
+        if f"pre-v{db._SCHEMA_VERSION}-from-v2" in name and ".bak" in name
     )
 
 
@@ -211,7 +211,10 @@ class UpgradeRestoreDrillTests(unittest.TestCase):
         _assert_expected_money(self, fingerprint_after)
 
         backups = _find_upgrade_backups(self._tmpdir.name)
-        self.assertTrue(backups, "升级后应生成 .pre-v4-from-v2-*.bak")
+        self.assertTrue(
+            backups,
+            f"升级后应生成 .pre-v{db._SCHEMA_VERSION}-from-v2-*.bak",
+        )
         bak_path = backups[-1]
         self.assertTrue(os.path.isfile(bak_path))
         self.assertGreater(os.path.getsize(bak_path), 0)

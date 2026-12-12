@@ -359,9 +359,16 @@ def _run_self_test() -> int:
                     row["name"]
                     for row in check_conn.execute("PRAGMA table_info(bills)")
                 }
+                bill_indexes = {
+                    row["name"]
+                    for row in check_conn.execute(
+                        "PRAGMA index_list(bills)"
+                    )
+                }
             check(
-                "V2 旧库升级到 V4",
-                version_now == 4
+                "V2 旧库升级到 V5",
+                version_now == _SCHEMA_VERSION
+                and version_now == 5
                 and {"hot_water_price"} <= room_cols
                 and {"hot_water_reading"} <= meter_cols
                 and all(
@@ -374,6 +381,7 @@ def _run_self_test() -> int:
                     )
                 )
                 and "idx_meter_room_date" in meter_indexes
+                and "idx_bills_month" in bill_indexes
                 and {
                     "hot_water_usage",
                     "hot_water_fee",

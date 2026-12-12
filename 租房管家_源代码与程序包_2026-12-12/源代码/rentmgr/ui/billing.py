@@ -646,8 +646,10 @@ class BillingPage(ttk.Frame):
     def _load_room(self, room: dict, reset_inputs: bool) -> None:
         self.current_room = room
         try:
-            last = db.get_latest_meter_reading(int(room["id"]))
-            utilities = db.get_latest_utility_readings(int(room["id"]))
+            room_id = int(room["id"])
+            with db.get_connection() as conn:
+                last = db.get_latest_meter_reading(room_id, conn=conn)
+                utilities = db.get_latest_utility_readings(room_id, conn=conn)
         except Exception as exc:
             self.last_reading = None
             self._set_form_enabled(False)

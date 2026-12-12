@@ -125,7 +125,7 @@ jobs:
       - name: Import rentmgr facade smoke
         shell: bash
         run: |
-          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 4; print('rentmgr OK', database.DB_FILENAME)"
+          python -c "import rentmgr.db, database; assert database._SCHEMA_VERSION == 5; print('rentmgr OK', database.DB_FILENAME)"
 
   # 阶段 B：Windows 上按 build_exe.bat 同参数打一次包，确认 rentmgr 进 _internal。
   pyinstaller-smoke:

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import gc
 import os
 import resource
@@ -88,62 +89,67 @@ def _measure_import(module_name: str) -> dict[str, Any]:
 
 
 def _seed_large_db(db: Any, rooms: int, bills_per_room: int) -> dict[str, int]:
+    """灌库：同一连接批量写入，避免每条记录开关库（B6 连接复用）。"""
     bill_count = 0
     reading_count = 0
-    for index in range(rooms):
-        room_no = f"P-{index:05d}"
-        # 交错状态与交租日，贴近真实筛选。
-        status = db.ROOM_STATUS_RENTED if index % 5 else db.ROOM_STATUS_VACANT
-        day = 1 + (index % 28)
-        room_id = db.add_room(
-            room_no,
-            tenant_name=f"租客{index}",
-            monthly_rent=1000 + (index % 50) * 10,
-            water_price=3.5,
-            electric_price=1.2,
-            hot_water_price=8,
-            fixed_fee=30,
-            next_pay_date=f"2026-12-{day:02d}" if status == db.ROOM_STATUS_RENTED else "",
-            end_date=f"2027-{(1 + index % 12):02d}-{day:02d}"
-            if status == db.ROOM_STATUS_RENTED
-            else "",
-            status=status,
-        )
-        if status != db.ROOM_STATUS_RENTED:
-            continue
-        db.add_meter_reading(
-            room_id,
-            "2026-11-01",
-            water_reading=100 + index,
-            electric_reading=200 + index,
-            hot_water_reading=30 + (index % 10),
-        )
-        reading_count += 1
-        for offset in range(bills_per_room):
-            month_index = 1 + offset
-            bill_month = f"2026-{month_index:02d}"
-            start, end = db.default_rent_period_for_pay_day(bill_month, day)
-            due = start
-            status_bill = (
-                db.BILL_STATUS_PAID
-                if offset < bills_per_room - 1
-                else db.BILL_STATUS_UNPAID
+    with db.get_connection() as conn:
+        for index in range(rooms):
+            room_no = f"P-{index:05d}"
+            # 交错状态与交租日，贴近真实筛选。
+            status = db.ROOM_STATUS_RENTED if index % 5 else db.ROOM_STATUS_VACANT
+            day = 1 + (index % 28)
+            room_id = db.add_room(
+                room_no,
+                tenant_name=f"租客{index}",
+                monthly_rent=1000 + (index % 50) * 10,
+                water_price=3.5,
+                electric_price=1.2,
+                hot_water_price=8,
+                fixed_fee=30,
+                next_pay_date=f"2026-12-{day:02d}" if status == db.ROOM_STATUS_RENTED else "",
+                end_date=f"2027-{(1 + index % 12):02d}-{day:02d}"
+                if status == db.ROOM_STATUS_RENTED
+                else "",
+                status=status,
+                conn=conn,
             )
-            kwargs: dict[str, Any] = {
-                "rent_amount": 1000 + (index % 50) * 10,
-                "water_fee": 10,
-                "electric_fee": 20,
-                "hot_water_fee": 5,
-                "other_fee": 30,
-                "due_date": due,
-                "rent_start_date": start,
-                "rent_end_date": end,
-                "status": status_bill,
-            }
-            if status_bill == db.BILL_STATUS_PAID:
-                kwargs["paid_date"] = due
-            db.add_bill(room_id, bill_month, **kwargs)
-            bill_count += 1
+            if status != db.ROOM_STATUS_RENTED:
+                continue
+            db.add_meter_reading(
+                room_id,
+                "2026-11-01",
+                water_reading=100 + index,
+                electric_reading=200 + index,
+                hot_water_reading=30 + (index % 10),
+                conn=conn,
+            )
+            reading_count += 1
+            for offset in range(bills_per_room):
+                month_index = 1 + offset
+                bill_month = f"2026-{month_index:02d}"
+                start, end = db.default_rent_period_for_pay_day(bill_month, day)
+                due = start
+                status_bill = (
+                    db.BILL_STATUS_PAID
+                    if offset < bills_per_room - 1
+                    else db.BILL_STATUS_UNPAID
+                )
+                kwargs: dict[str, Any] = {
+                    "rent_amount": 1000 + (index % 50) * 10,
+                    "water_fee": 10,
+                    "electric_fee": 20,
+                    "hot_water_fee": 5,
+                    "other_fee": 30,
+                    "due_date": due,
+                    "rent_start_date": start,
+                    "rent_end_date": end,
+                    "status": status_bill,
+                    "conn": conn,
+                }
+                if status_bill == db.BILL_STATUS_PAID:
+                    kwargs["paid_date"] = due
+                db.add_bill(room_id, bill_month, **kwargs)
+                bill_count += 1
     return {
         "rooms": rooms,
         "bills": bill_count,
@@ -184,6 +190,11 @@ def run_baseline(rooms: int, bills_per_room: int) -> dict[str, Any]:
         "list_bills_all",
         lambda: len(db.list_bills()),
         repeat=3,
+    )
+    list_bills_month = _timed(
+        "list_bills_month_2026_01",
+        lambda: len(db.list_bills(bill_month="2026-01")),
+        repeat=5,
     )
     overdue = _timed(
         "get_overdue_bills",
@@ -239,7 +250,8 @@ def run_baseline(rooms: int, bills_per_room: int) -> dict[str, Any]:
             hot_water_fee=hot_fee,
             other_fee=float(room["fixed_fee"]),
             due_date="2027-06-01",
-            reading_date="2026-12-12",
+            # 抄表日不得晚于「今天」；固定 2026-12-12 在日历早一天的环境会失败。
+            reading_date=dt.date.today().isoformat(),
             prev_water_reading=water_prev,
             prev_electric_reading=elec_prev,
             prev_hot_water_reading=hot_prev,
@@ -300,6 +312,7 @@ def run_baseline(rooms: int, bills_per_room: int) -> dict[str, Any]:
             seed,
             list_rooms,
             list_bills_all,
+            list_bills_month,
             overdue,
             due_soon,
             warnings,

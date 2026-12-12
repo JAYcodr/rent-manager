@@ -1,7 +1,9 @@
-"""Schema 定义与版本迁移（V1→V4）。
+"""Schema 定义与版本迁移（V1→V5）。
 
 行为与迁出前 database.py 保持一致；崩溃钩子经 database._crash_point 惰性调用，
 以便测试注入 ``database._CRASH_HOOK`` 仍然有效。
+
+V5：仅新增 ``idx_bills_month``（按账单月倒序），不改金额列、不重建业务表。
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ def _crash_point(name: str) -> None:
     db_facade._crash_point(name)
 
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 _ROOM_COLUMNS = (
     "room_no",
@@ -198,6 +200,8 @@ CREATE INDEX IF NOT EXISTS idx_meter_room_date
     ON meter_readings (room_id, record_date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_bills_status_due
     ON bills (status, due_date);
+CREATE INDEX IF NOT EXISTS idx_bills_month
+    ON bills (bill_month DESC);
 """
 
 
